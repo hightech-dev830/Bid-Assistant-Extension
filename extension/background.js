@@ -42,16 +42,20 @@ async function font(name) {
   return btoa(text);
 }
 
-// Give the DeepSeek tab a task. One tab is reused; content/deepseek.js does the work there.
+// Give the DeepSeek tab a task. The open DeepSeek tab is used as it is, never reloaded or navigated here:
+// content/deepseek.js moves to the right chat inside the page. A tab is only opened when there is none.
 async function startDeepseek({ task, front }, sender) {
   const { ds_tab } = await chrome.storage.local.get('ds_tab');
   let tab = ds_tab ? await chrome.tabs.get(ds_tab).catch(() => null) : null;
   if (!tab || !/^https:\/\/chat\.deepseek\.com\//.test(tab.url || '')) [tab] = await chrome.tabs.query({ url: 'https://chat.deepseek.com/*' });
   const url = task.deleteUrl || task.url;
   await chrome.storage.local.set({ ds_result: null, ds_task: { ...task, url, deleting: !!task.deleteUrl } });
-  if (!tab) tab = await chrome.tabs.create({ url, active: false, windowId: sender.tab.windowId });
-  else if (tab.url !== url) await chrome.tabs.update(tab.id, { url });
-  else if (!(await chrome.tabs.sendMessage(tab.id, { type: 'ds.ping' }).catch(() => false))) await chrome.tabs.reload(tab.id);
+  if (!tab) tab = await chrome.tabs.create({ url: task.url, active: false, windowId: sender.tab.windowId });
+  else if (!(await chrome.tabs.sendMessage(tab.id, { type: 'ds.ping' }).catch(() => false))) {
+    // No page script (e.g. the extension was reloaded): add it to the page. A discarded tab has to load.
+    const injected = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content/deepseek.js'] }).then(() => true, () => false);
+    if (!injected) await chrome.tabs.reload(tab.id);
+  }
   await chrome.storage.local.set({ ds_tab: tab.id });
   if (front) await chrome.tabs.update(tab.id, { active: true });
 }
@@ -59,6 +63,8 @@ async function startDeepseek({ task, front }, sender) {
 const handlers = {
   'ds.start': startDeepseek,
   'ds.back': (m, sender) => chrome.tabs.update(sender.tab.id, { active: true }).then(() => true),
+  // A hotkey pressed in any frame of a page: the panel lives in its top frame.
+  hotkey: (m, sender) => chrome.tabs.sendMessage(sender.tab.id, { type: 'panel.hotkey', action: m.action }, { frameId: 0 }).catch(() => false),
   font: (m) => font(m.name),
   api: (m) => api(m.method, m.path, m.body),
   openDashboard: (m) => openDashboard(m.hash),

@@ -40,6 +40,17 @@ async function api(method, path, body) {
   return data;
 }
 
+// The active profile is kept per browser (chrome.storage.local), so each browser or Chrome profile can bid
+// for a different person. Until this browser has chosen one, the old account-wide value is used once.
+async function getActiveProfile(settings) {
+  const { activeProfileId } = await chrome.storage.local.get('activeProfileId');
+  if (activeProfileId !== undefined) return activeProfileId;
+  const legacy = (settings && settings.active_profile_id) || null;
+  if (legacy) await chrome.storage.local.set({ activeProfileId: legacy });
+  return legacy;
+}
+const setActiveProfile = (id) => chrome.storage.local.set({ activeProfileId: id || null });
+
 function toast(message, bad = false) {
   const t = $('#toast');
   t.textContent = message; t.className = bad ? 'bad' : ''; t.hidden = false;

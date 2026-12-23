@@ -5,6 +5,7 @@ const ui = { profile: null, range: 'daily', apps: { q: '', status: '', profile_i
 
 async function pickProfile() {
   const [profiles, settings] = await Promise.all([api('GET', '/api/profiles'), api('GET', '/api/settings')]);
+  settings.active_profile_id = await getActiveProfile(settings); // this browser's choice, not the account's
   const current = profiles.find((p) => p.id === ui.profile) || profiles.find((p) => p.id === settings.active_profile_id) || profiles[0];
   ui.profile = current ? current.id : null;
   return { profiles, current, settings };
@@ -120,17 +121,43 @@ async function addProfile() {
   await route();
 }
 
+// A profile as a .json file: details, prompts, template, initial resume and answers. Import makes a new profile.
+async function exportProfile(p) {
+  const data = await api('GET', `/api/profiles/${p.id}/export`);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const name = p.name.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'profile';
+  Object.assign(document.createElement('a'), { href: url, download: `${name}_bid-profile_${new Date().toISOString().slice(0, 10)}.json` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast('Profile exported. The file holds personal details and the resume: keep it private.');
+}
+const importInput = '<input type="file" id="importFile" accept=".json,application/json" hidden>';
+function bindImport() {
+  $('#import').onclick = () => $('#importFile').click();
+  $('#importFile').onchange = guard(async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { throw new Error('This file is not a Bid Assistant profile (not valid JSON).'); }
+    const p = await api('POST', '/api/profiles/import', data);
+    ui.profile = p.id;
+    await route();
+    toast(`Imported as "${p.name}"`);
+  });
+}
+
 async function profilesPage() {
   const { profiles, current: p, settings } = await pickProfile();
   if (!p) {
-    view.innerHTML = `<div class="head"><h1>Profiles</h1></div><div class="panel blank"><p>Add the person whose applications you manage.</p><button class="btn" id="add">${icon('plus')}New profile</button></div>`;
+    view.innerHTML = `<div class="head"><h1>Profiles</h1></div><div class="panel blank"><p>Add the person whose applications you manage, or import a profile you exported before.</p><div class="btns"><button class="btn" id="add">${icon('plus')}New profile</button><button class="btn soft" id="import">Import profile</button></div>${importInput}</div>`;
     $('#add').onclick = guard(addProfile);
+    bindImport();
     return;
   }
   const infoFields = (list) => list.map(([k, l, span, hint]) => field(l, input(`data-info="${k}" placeholder="${hint || ''}"`, p.info[k]), span)).join('');
   view.innerHTML = `<div class="head"><h1>Profiles</h1></div><div class="prof">
     <div class="panel plist">${profiles.map((x) => `<a href="#profiles" data-id="${x.id}" class="${x.id === p.id ? 'on' : ''}"><div class="av">${esc(initials(x.name))}</div><span>${esc(x.name)}<small>${x.id === settings.active_profile_id ? 'Active profile' : x.problems.length ? 'Not ready' : 'Ready'}</small></span></a>`).join('')}
-      <button class="btn soft" id="add">${icon('plus')}New profile</button></div>
+      <button class="btn soft" id="add">${icon('plus')}New profile</button><button class="btn line" id="import">Import profile</button>${importInput}</div>
     <div class="panel">
       <div class="sec"><div id="ready"></div>
         <h2>Personal info</h2><p class="sub">Used in the resume header and to autofill forms.</p><div class="g">${field('Profile name', input('id="pName"', p.name))}${infoFields(PERSONAL)}</div></div>
@@ -140,10 +167,12 @@ async function profilesPage() {
       <div class="sec"><h2>Resume template</h2><p class="sub">The look of the generated resume and cover letter. Applies to new bids.</p><div class="tplcur" id="tplCur"></div></div>
       <div class="two"><div class="sec"><div class="sech"><div><h2>DeepSeek prompt</h2><p class="sub">Step 1: sent to DeepSeek with your initial resume and the job description.</p></div><button class="btn line sm" id="resetChat" title="The next bid starts a new DeepSeek chat">Reset thread</button></div><textarea class="mono" id="pDeepseek" rows="12" aria-label="DeepSeek prompt">${esc(p.deepseek_prompt)}</textarea></div>
         <div class="sec"><div class="sech"><div><h2>Claude prompt</h2><p class="sub">Step 2: the system prompt for the final resume and cover letter. Gets the DeepSeek JSON and the job description.</p></div></div><textarea class="mono" id="pClaude" rows="12" aria-label="Claude prompt">${esc(p.claude_prompt)}</textarea></div></div>
-      <div class="acts"><button class="btn" id="save">Save profile</button><button class="btn danger" id="del">${icon('trash')}Delete profile</button></div></div></div>`;
+      <div class="acts"><button class="btn" id="save">Save profile</button><button class="btn line" id="export" title="Download this profile as a file you can import later">Export profile</button><button class="btn danger" id="del">${icon('trash')}Delete profile</button></div></div></div>`;
 
   $$('.plist a').forEach((a) => { a.onclick = (e) => { e.preventDefault(); ui.profile = Number(a.dataset.id); route(); }; });
   $('#add').onclick = guard(addProfile);
+  bindImport();
+  $('#export').onclick = guard(() => exportProfile(p));
   const status = (x) => {
     $('#ready').innerHTML = x.problems.length ? `<div class="msg">Before this profile can generate resumes:<ul>${x.problems.map((t) => `<li>${esc(t)}</li>`).join('')}</ul></div>` : '';
     $('#resumeName').textContent = x.resume_name || 'No resume uploaded';
@@ -316,15 +345,56 @@ function questionDialog(profileId) {
   $('#nSave').onclick = guard(async () => { await api('POST', '/api/answers', { profile_id: profileId, question: $('#nq').value, type: $('#nt').value, options: choices(), answer }); m.close(); await answersPage(); });
 }
 
+// ---- hotkeys --------------------------------------------------------------------
+// Keep in step with content/hotkeys.js, which reads the same chrome.storage value on job pages.
+const HOTKEY_DEFAULTS = { open: 'Alt+Shift+KeyB', generate: 'Alt+Shift+KeyG', auto: 'Alt+Shift+KeyA', fill: 'Alt+Shift+KeyF' };
+const HOTKEY_LABELS = [['open', 'Open or close the panel'], ['generate', 'Generate resume'], ['auto', 'Auto apply'], ['fill', 'Autofill page']];
+// Taken by Chrome or Windows before a page sees them.
+const RESERVED_KEYS = ['Ctrl+KeyT', 'Ctrl+KeyW', 'Ctrl+KeyN', 'Ctrl+KeyL', 'Ctrl+KeyJ', 'Ctrl+KeyH', 'Ctrl+Tab', 'Ctrl+Shift+KeyT', 'Ctrl+Shift+KeyN',
+  'Ctrl+Shift+KeyA', 'Ctrl+Shift+KeyB', 'Ctrl+Shift+KeyI', 'Ctrl+Shift+KeyJ', 'Alt+KeyF', 'Alt+KeyD', 'Alt+KeyE', 'Alt+F4', 'Alt+Tab',
+  'Alt+Shift+KeyI', 'Alt+Shift+KeyT', 'Alt+Home', 'Alt+ArrowLeft', 'Alt+ArrowRight'];
+const prettyKey = (c) => (c ? c.replace(/Key([A-Z])/, '$1').replace(/Digit(\d)/, '$1').replace(/\+/g, ' + ') : 'Off');
+
+async function hotkeySettings() {
+  const { hotkeys: saved } = await chrome.storage.local.get('hotkeys');
+  const keys = { ...HOTKEY_DEFAULTS, ...saved };
+  const box = $('#hotkeys');
+  box.innerHTML = HOTKEY_LABELS.map(([k, label]) => field(label, `<input readonly class="hk" data-hk="${k}" value="${esc(prettyKey(keys[k]))}">`, 6)).join('')
+    + '<div class="s12"><button class="btn line sm" id="hkReset">Restore defaults</button></div>';
+  const store = () => chrome.storage.local.set({ hotkeys: keys });
+  for (const el of $$('.hk', box)) {
+    el.onfocus = () => { el.value = ''; el.placeholder = 'Press the keys'; };
+    el.onblur = () => { el.value = prettyKey(keys[el.dataset.hk]); };
+    el.onkeydown = guard(async (e) => {
+      if (e.key === 'Tab') return;
+      e.preventDefault();
+      if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return;
+      if (e.key === 'Escape') { el.blur(); return; }
+      if (e.key === 'Backspace' || e.key === 'Delete') { keys[el.dataset.hk] = ''; await store(); el.blur(); toast('Hotkey turned off'); return; }
+      const combo = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Meta', e.code].filter(Boolean).join('+');
+      if (!(e.ctrlKey || e.altKey || e.metaKey) && !/^F\d+$/.test(e.code)) throw new Error('Use Ctrl, Alt or Win with a key (or an F key), so normal typing is not taken.');
+      if (RESERVED_KEYS.includes(combo)) throw new Error(`${prettyKey(combo)} is used by Chrome or Windows. Choose another.`);
+      const other = HOTKEY_LABELS.find(([k]) => k !== el.dataset.hk && keys[k] === combo);
+      if (other) throw new Error(`${prettyKey(combo)} is already used for ${other[1]}.`);
+      keys[el.dataset.hk] = combo;
+      await store();
+      el.blur();
+      toast(`Hotkey set: ${prettyKey(combo)}`);
+    });
+  }
+  $('#hkReset').onclick = guard(async () => { Object.assign(keys, HOTKEY_DEFAULTS); await store(); await hotkeySettings(); toast('Default hotkeys restored'); });
+}
+
 // ---- settings ---------------------------------------------------------------
 // id: [name, model setting, key setting]
 const PROVIDERS = { api: ['Claude API', 'claude_model', 'anthropic_api_key'], claude_code: ['Claude Code session', 'claude_code_model', null], openai: ['OpenAI API', 'openai_model', 'openai_api_key'] };
 
 async function settingsPage() {
   const [s, health, profiles] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/health'), api('GET', '/api/profiles')]);
+  const active = await getActiveProfile(s);
   view.innerHTML = `<div class="head"><h1>Settings</h1></div><div class="panel">
     <div class="set"><div><h2>General</h2><p class="sub">Where resume packs are saved and which profile new bids use.</p></div><div class="g">${field('Save folder for resume packs', input('id="save_dir" placeholder="e.g. D:\\Bids"', s.save_dir), 6)}
-      ${field('Active profile', `<select id="active">${options([['', 'None'], ...profiles.map((p) => [p.id, p.name])], s.active_profile_id)}</select>`, 6)}${field('Backend URL', input('id="apiBase"', session.apiBase), 12, 'Stored in this browser')}</div></div>
+      ${field('Active profile', `<select id="active">${options([['', 'None'], ...profiles.map((p) => [p.id, p.name])], active)}</select>`, 6, 'Stored in this browser')}${field('Backend URL', input('id="apiBase"', session.apiBase), 12, 'Stored in this browser')}</div></div>
     <div class="set"><div><h2>DeepSeek</h2><p class="sub">Step 1: gets the DeepSeek prompt, your initial resume and the job description in your own DeepSeek web chat, and returns the resume as JSON. Stay logged in at chat.deepseek.com.</p></div><div class="g">
       ${field('Edits before a new chat', input('id="dsEdits" min="1" max="50"', s.deepseek_max_edits, 'number'), 6)}</div></div>
     <div class="set"><div><h2>Final resume</h2><p class="sub">Step 2: the profile's Claude prompt is the system prompt; the DeepSeek resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="ai"></div></div>
@@ -333,6 +403,7 @@ async function settingsPage() {
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
       ${field('Username', input('id="proxyUser" autocomplete="off" placeholder="Optional"', s.proxy_username), 6)}${field('Password', input('id="proxyPass" autocomplete="new-password" placeholder="Optional"', s.proxy_password, 'password'), 6)}
       <div class="s12"><button class="btn soft" id="proxyTest">Save and test connection</button></div></div></div>
+    <div class="set"><div><h2>Hotkeys</h2><p class="sub">Work on any job page, also while typing in an application form. Click a box and press the new keys; Backspace turns one off. Saved in this browser at once.</p></div><div class="g" id="hotkeys"></div></div>
     <div class="acts"><button class="btn" id="save">Save settings</button></div></div>
     <div class="panel db"><div class="set"><div><h2>Database</h2><p class="sub">Changing this reconnects the backend. Data is not copied between databases.</p>${health.db_ok ? `<div class="ok">${icon('check')}Connected</div>` : ''}</div>
       <div class="g">${dbFields(health.db)}<div class="s12"><button class="btn soft" id="dbSave">Save and reconnect</button></div></div></div></div>`;
@@ -363,6 +434,7 @@ async function settingsPage() {
     loadModels();
   }
   drawAi();
+  hotkeySettings();
   const proxyValues = () => ({ proxy_enabled: $('#proxyOn').checked, proxy_url: $('#proxyUrl').value.trim(), proxy_username: $('#proxyUser').value.trim(), proxy_password: $('#proxyPass').value });
   const syncProxy = () => { for (const id of ['#proxyUrl', '#proxyUser', '#proxyPass']) $(id).disabled = !$('#proxyOn').checked; };
   $('#proxyOn').onchange = syncProxy;
@@ -378,7 +450,8 @@ async function settingsPage() {
     if (provider === 'openai' && !$('#model').value) throw new Error('Choose an OpenAI model first.');
     session.apiBase = $('#apiBase').value.trim().replace(/\/+$/, '') || DEFAULT_API;
     await chrome.storage.local.set({ apiBase: session.apiBase });
-    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), active_profile_id: Number($('#active').value) || null, claude_provider: provider, ...proxyValues(), deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
+    await setActiveProfile(Number($('#active').value) || null);
+    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), claude_provider: provider, ...proxyValues(), deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
       [PROVIDERS[provider][1]]: $('#model').value, ...(provider === 'api' ? { claude_effort: $('#effort').value } : {}) }));
     toast('Settings saved');
     drawAi();

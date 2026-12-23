@@ -161,6 +161,75 @@ def delete_profile(profile_id: int, user: User = Depends(current_user), db: Sess
     return {"ok": True}
 
 
+# ---- profile export / import ----------------------------------------------
+EXPORT_FORMAT = "bid-assistant-profile"
+
+
+@router.get("/profiles/{profile_id}/export")
+def export_profile(profile_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Everything needed to recreate the profile: details, prompts, template, initial resume file and answer bank."""
+    p = own_profile(db, user, profile_id)
+    answers = db.query(Answer).filter(Answer.user_id == user.id, Answer.profile_id == p.id).order_by(Answer.id)
+    return {
+        "format": EXPORT_FORMAT, "version": 1, "exported_at": datetime.now(timezone.utc).isoformat(),
+        "profile": {
+            "name": p.name, "info": p.info or {}, "deepseek_prompt": p.deepseek_prompt or "", "claude_prompt": p.claude_prompt or "",
+            "resume_template": templates.get(p.resume_template)["id"],
+            "resume": {"filename": p.base_resume_filename, "b64": base64.b64encode(p.base_resume).decode()} if p.base_resume else None,
+        },
+        "answers": [{"question": a.question, "answer": a.answer, "type": a.field_type, "options": a.options or [],
+                     "category": a.category or ""} for a in answers],
+    }
+
+
+@router.post("/profiles/import")
+def import_profile(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Create a new profile from an exported file. Existing profiles are never changed."""
+    if body.get("format") != EXPORT_FORMAT or not isinstance(body.get("profile"), dict):
+        raise HTTPException(400, "This is not a Bid Assistant profile file.")
+    data = body["profile"]
+    resume = data.get("resume") if isinstance(data.get("resume"), dict) else None
+    blob, filename = None, ""
+    if resume and resume.get("b64"):
+        filename = str(resume.get("filename") or "resume.docx")[:250]
+        try:
+            blob = base64.b64decode(resume["b64"], validate=True)
+        except ValueError:
+            raise HTTPException(400, "The resume in this file is damaged.")
+        ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        if ext not in RESUME_TYPES or not blob.startswith(RESUME_TYPES[ext]):
+            raise HTTPException(400, "The resume in this file is not a Word or PDF file.")
+    taken = {n for (n,) in db.query(Profile.name).filter(Profile.user_id == user.id)}
+    base_name = (str(data.get("name") or "").strip() or "Imported profile")[:110]
+    name, n = base_name, 2
+    while name in taken:
+        name, n = f"{base_name} ({n})", n + 1
+    info = data.get("info") if isinstance(data.get("info"), dict) else {}
+    template = data.get("resume_template") if data.get("resume_template") in templates.TEMPLATES else templates.DEFAULT_ID
+    p = Profile(user_id=user.id, name=name, info={str(k): str(v) for k, v in info.items() if v is not None},
+                deepseek_prompt=str(data.get("deepseek_prompt") or ""), claude_prompt=str(data.get("claude_prompt") or ""),
+                resume_template=template, base_resume=blob, base_resume_filename=filename, base_resume_text="")
+    db.add(p)
+    db.commit()
+    catalog.ensure(db, p)  # the standard questions; imported answers fill them in below
+    rows = {a.question_norm: a for a in db.query(Answer).filter(Answer.user_id == user.id, Answer.profile_id == p.id)}
+    for item in body.get("answers") or []:
+        question = str((item or {}).get("question") or "").strip() if isinstance(item, dict) else ""
+        if not question:
+            continue
+        row = rows.get(norm(question))
+        if row is None:
+            row = Answer(user_id=user.id, profile_id=p.id, question=question, question_norm=norm(question),
+                         category=str(item.get("category") or "Your questions"), field_type=str(item.get("type") or ""), options=[])
+            db.add(row)
+            rows[row.question_norm] = row
+        row.answer = str(item.get("answer") or "")
+        if isinstance(item.get("options"), list) and item["options"]:
+            row.options = [str(o) for o in item["options"]]
+    db.commit()
+    return profile_out(p)
+
+
 # ---- resume templates -------------------------------------------------------
 def _preview_resume(db: Session, profile: Profile) -> tuple[dict, dict]:
     """The profile's latest generated resume, or the sample; the profile's details where they are filled in."""

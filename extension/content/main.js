@@ -109,6 +109,10 @@
     </div>
   </section>`;
   document.documentElement.appendChild(host);
+  // Sites that render the whole document with React (e.g. Greenhouse job boards) remove nodes they did not
+  // create, so the launcher vanished there. Put it back whenever that happens.
+  new MutationObserver(() => { if (!host.isConnected) document.documentElement.appendChild(host); })
+    .observe(document, { childList: true, subtree: true });
   const $ = (id) => root.getElementById(id);
   const fab = $('fab'), panel = $('panel');
 
@@ -237,9 +241,12 @@
     if (!token) return note('warn', 'Open the dashboard and log in first.');
     try {
       [profiles, settings] = await Promise.all([api('GET', '/api/profiles'), api('GET', '/api/settings')]);
+      // The active profile belongs to this browser; the account-wide value only seeds it the first time.
+      let { activeProfileId } = await chrome.storage.local.get('activeProfileId');
+      if (activeProfileId === undefined) activeProfileId = settings.active_profile_id || null;
       STEP.write = settings.claude_provider === 'openai' ? 'Finish with OpenAI' : 'Finish with Claude';
       $('profile').textContent = '';
-      for (const p of profiles) $('profile').add(new Option(p.name, p.id, false, p.id === settings.active_profile_id));
+      for (const p of profiles) $('profile').add(new Option(p.name, p.id, false, p.id === activeProfileId));
       if (!profiles.length) return note('warn', 'Add a profile in the dashboard first.');
       showReadiness();
     } catch (e) { note('err', e.message); }
@@ -249,18 +256,38 @@
     place();
     if (!open) return;
     loadFonts();
+    hotkeyTitles();
     if (!runState) { $('steps').textContent = ''; $('bar').hidden = true; showJob(); return load(); }
   }
-  // Launcher bolt: open the panel and start Auto apply once the profile is known to be ready.
+  // Launcher bolt and hotkeys: open the panel, then press one of its buttons once the profile is known to be ready.
   let starting = false;
-  async function quickApply() {
+  async function quickRun(button) {
     if (starting) return;
     starting = true;
-    try { await toggle(true); if (!runState && !$('auto').disabled) $('auto').click(); } finally { starting = false; }
+    try {
+      await toggle(true);
+      if (runState) return note('warn', 'Bid Assistant is already running here. Pause or stop it first.');
+      if (!$(button).disabled) $(button).click();
+    } finally { starting = false; }
   }
+  const quickApply = () => quickRun('auto');
+  const HOTKEY_ACTIONS = { open: () => toggle(), generate: () => quickRun('gen'), auto: () => quickRun('auto'), fill: () => quickRun('fill') };
+  chrome.runtime.onMessage.addListener((m) => { if (m && m.type === 'panel.hotkey' && HOTKEY_ACTIONS[m.action]) HOTKEY_ACTIONS[m.action](); });
+  // Button tooltips name their hotkeys.
+  function hotkeyTitles() {
+    const hk = globalThis.__bidHotkeys;
+    if (!hk) return;
+    const tip = (label, action) => label + (hk.state.keys[action] ? ` (${hk.pretty(hk.state.keys[action])})` : '');
+    $('open').title = tip('Open Bid Assistant', 'open') + '. Drag to move.';
+    $('quick').title = $('auto').title = tip('Auto apply', 'auto');
+    $('gen').title = tip('Generate resume', 'generate');
+    $('fill').title = tip('Autofill page', 'fill');
+  }
+  hotkeyTitles();
+  chrome.storage.onChanged.addListener(({ hotkeys }) => { if (hotkeys) setTimeout(hotkeyTitles); });
   $('close').onclick = () => toggle(false);
   $('dash').onclick = () => send({ type: 'openDashboard' });
-  $('profile').onchange = () => { showReadiness(); api('PUT', '/api/settings', { active_profile_id: Number($('profile').value) }).catch(() => {}); };
+  $('profile').onchange = () => { showReadiness(); chrome.storage.local.set({ activeProfileId: Number($('profile').value) }); };
 
   // ---- run control ------------------------------------------------------------
   async function checkpoint() {

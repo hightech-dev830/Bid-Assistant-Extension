@@ -11,7 +11,7 @@ from .models import Setting, User
 
 DEFAULT_SETTINGS = {
     "save_dir": "",
-    "active_profile_id": None,
+    "active_profile_id": None,          # legacy: the extension keeps the active profile per browser now
     "deepseek_max_edits": 6,
     "claude_provider": "api",          # api | claude_code | openai
     "anthropic_api_key": "",

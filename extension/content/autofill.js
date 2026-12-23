@@ -117,6 +117,25 @@
 
   const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
 
+  // Some forms cap a field (maxlength, or their own script trims the value) and silently cut a long link,
+  // e.g. "https://www.linkedin.com/in/andrew-k-622545313/" became "https://www.linkedin.com/in/andrew-k".
+  // A link still works without "https://", "www." and the last "/", so that short form is tried before giving up.
+  const isUrl = (v) => /^(https?:\/\/|www\.)\S+$/i.test(v);
+  const shortUrl = (v) => v.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
+  async function fillText(el, value) {
+    const max = el.maxLength > 0 ? el.maxLength : Infinity;
+    const tries = [value, isUrl(value) ? shortUrl(value) : null].filter((v, i, a) => v && v.length <= max && a.indexOf(v) === i);
+    for (const v of tries) {
+      setValue(el, v);
+      await sleep(60); // let the page's own script react
+      // Only a shortened copy counts as a failure: sites may reformat a value (phone numbers, line breaks).
+      const got = el.value.replace(/\r\n/g, '\n'), want = v.replace(/\r\n/g, '\n');
+      if (!(got.length < want.length && want.startsWith(got))) return true;
+    }
+    if (tries.length || value.length > max) setValue(el, ''); // never leave a cut-off value behind
+    return false;
+  }
+
   async function fillCombobox(el, value) {
     el.focus();
     el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
@@ -156,7 +175,7 @@
       let ok = false;
       try {
         if (v.file) ok = attachFile(el, v.file);
-        else if (item.type === 'text' || item.type === 'textarea') { setValue(el, v.value); ok = true; }
+        else if (item.type === 'text' || item.type === 'textarea') ok = await fillText(el, v.value);
         else if (item.type === 'select') {
           const opt = [...el.options].find((o) => same(o.textContent, v.value));
           if (opt) { setValue(el, opt.value); ok = true; }

@@ -1,5 +1,7 @@
 // Runs on chat.deepseek.com. Takes a task from chrome.storage (set by background.js), sends a new
 // first prompt or edits the existing one, waits for the reply and stores the JSON it contains.
+// The open DeepSeek tab is kept as it is: this script moves between chats with DeepSeek's own sidebar
+// and "New chat" button, and loads a page only when there is no other way to get there.
 // DeepSeek has no stable page structure, so controls are found by position, not by class name.
 (() => {
   if (globalThis.__bidDeepseek) return;
@@ -13,8 +15,15 @@
   const textOf = (el) => (el.value !== undefined ? el.value : el.textContent) || '';
   const editors = () => all('textarea, [contenteditable="true"]').filter(visible);
   const inChat = () => /\/chat\/s\//.test(location.pathname);
+  class Cancelled extends Error {} // the task was stopped or replaced
+  class Leaving extends Error {} // the page is loading another address; the task runs again there
+  let cancelled = false;
   async function until(fn, ms, every = 300) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(every)) { const v = fn(); if (v) return v; }
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(every)) {
+      if (cancelled) throw new Cancelled();
+      const v = fn();
+      if (v) return v;
+    }
     return null;
   }
   function press(el) {
@@ -50,6 +59,7 @@
     let last = previous, since = Date.now(), changed = false;
     for (const end = Date.now() + 6 * 60000; Date.now() < end;) {
       await sleep(1000);
+      if (cancelled) throw new Cancelled();
       const text = answerText();
       if (text !== last) { last = text; since = Date.now(); changed = true; continue; }
       const idle = Date.now() - since;
@@ -69,22 +79,37 @@
   }
   const edits = () => { const p = pager(); return p ? Number(textOf(p).split('/')[1]) - 1 : 0; };
 
-  // Icons between the first message and its reply are [copy, edit] and then "< 2 / 4 >".
-  // Walk outwards from the reply, so the page header and sidebar are only ever reached last.
+  // Under the first message sits a row of icon buttons: [copy, edit], then "< 2 / 4 >" once it has been edited.
+  // DeepSeek draws these icons as CSS on a <span> (div.ds-button.ds-button--icon[role=button]), not always as <svg>,
+  // so any small button without text counts.
+  const ICON_BUTTON = '.ds-button--icon, .ds-icon-button, [role="button"], button';
+  function iconButton(el) {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.width <= 48 && r.height > 0 && r.height <= 48 && !textOf(el).trim()
+      && !el.querySelector(ICON_BUTTON) && !el.closest('a, nav');
+  }
+  // The "<" and ">" beside the version counter switch versions: never press them.
+  function pagerArrow(el, count) {
+    if (!count) return false;
+    const r = el.getBoundingClientRect(), c = count.getBoundingClientRect();
+    return Math.abs(r.top + r.height / 2 - (c.top + c.height / 2)) < 12 && (Math.abs(r.right - c.left) < 40 || Math.abs(r.left - c.right) < 40);
+  }
+  // Walk outwards from the reply, so the page header and sidebar are only reached last. Rows with a single icon
+  // (the web search or thinking toggles above the reply) are skipped: the message row has copy and edit.
   function editButtons() {
-    const answer = document.querySelector(ANSWER), count = pager(), found = [];
+    const answer = document.querySelector(ANSWER), count = pager();
     for (let block = answer && answer.parentElement; block && block !== document.body; block = block.parentElement) {
-      let icons = all(ICON, block).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.width <= 48 && r.height <= 48 && el.querySelector('svg') && precedes(el, answer) && !el.closest('a, nav') && !el.querySelector(ICON);
-      });
-      if (count && block.contains(count)) { icons = icons.filter((el) => precedes(el, count)); if (icons.length > 2) icons.pop(); }
-      if (icons.length < 2) continue;
-      const top = icons[icons.length - 1].getBoundingClientRect().top;
-      const row = icons.filter((el) => Math.abs(el.getBoundingClientRect().top - top) < 12).slice(1).reverse();
-      for (const el of row) if (!found.includes(el)) found.push(el);
+      const icons = all(ICON_BUTTON, block).filter((el) => iconButton(el) && precedes(el, answer) && !pagerArrow(el, count));
+      const rows = [];
+      for (const el of icons) {
+        const top = el.getBoundingClientRect().top, row = rows.find((x) => Math.abs(x.top - top) < 12);
+        if (row) row.items.push(el); else rows.push({ top, items: [el] });
+      }
+      const row = rows.filter((x) => x.items.length >= 2).sort((a, b) => b.top - a.top)[0];
+      // Rightmost first: that is the edit button; copy is only tried if it is not.
+      if (row) return row.items.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left).slice(0, 4);
     }
-    return found.slice(0, 5);
+    return [];
   }
   async function openEditor() {
     if (!(await until(() => document.querySelector(ANSWER), 25000))) throw new Error('The DeepSeek chat did not load.');
@@ -132,9 +157,24 @@
     if (!inChat()) throw new Error('DeepSeek did not send the message.');
   }
 
-  // Only ever the chat this extension created: its link is matched by the id in the address.
-  async function deleteThisChat() {
-    const id = location.pathname.split('/').pop();
+  // Open `url` inside the page (sidebar link or "New chat"), without reloading the tab.
+  async function goTo(url) {
+    const target = new URL(url).pathname, id = target.split('/').pop();
+    if (target === '/' ? !inChat() : location.pathname === target) return;
+    if (target === '/') {
+      const button = byText(/^(new chat|开启新对话|新对话)$/i);
+      if (button) { press(button); if (await until(() => !inChat(), 6000, 200)) { await sleep(500); return; } }
+    } else {
+      const link = id && document.querySelector(`a[href$="${CSS.escape(id)}"]`);
+      if (link) { link.click(); if (await until(() => location.pathname === target && document.querySelector(ANSWER), 10000, 200)) return; }
+    }
+    location.href = url; // not reachable from this page (e.g. the chat is not in the sidebar)
+    throw new Leaving();
+  }
+
+  // Only ever the chat this extension created: its link is matched by the id in its address.
+  async function deleteChat(url) {
+    const id = new URL(url).pathname.split('/').pop();
     const link = await until(() => document.querySelector(`a[href$="${CSS.escape(id)}"]`), 8000);
     if (!link) return;
     for (const t of ['pointerover', 'mouseover', 'mouseenter', 'mousemove']) link.dispatchEvent(new MouseEvent(t, { bubbles: true }));
@@ -152,39 +192,47 @@
     await sleep(1200);
   }
 
-  let busy = false, current = '';
+  let busy = false, again = false, current = '';
   async function run() {
+    if (busy) { again = true; return; }
     const { ds_task: task } = await chrome.storage.local.get('ds_task');
-    // A started task is never run twice: a page reload must not send the message again.
-    if (busy || !task || task.started || new URL(task.url).pathname !== location.pathname) return;
+    // A started task is never run twice: a page load must not send the message again.
+    if (!task || task.started) return;
     busy = true;
+    cancelled = false;
     current = task.runId;
     try {
-      if (task.deleting) {
-        await deleteThisChat().catch(() => {});
-        const { ds_task: now } = await chrome.storage.local.get('ds_task');
-        if (!now || now.runId !== task.runId) return; // stopped meanwhile
+      if (task.deleting) { // the chat reached its edit limit: delete it, then start a new one
+        await deleteChat(task.url).catch((e) => { if (e instanceof Cancelled) throw e; });
         await chrome.storage.local.set({ ds_task: { ...task, deleting: false, url: location.origin + '/' } });
-        location.href = '/';
+        again = true;
         return;
       }
-      await chrome.storage.local.set({ ds_task: { ...task, started: true } });
       let sent = false, result;
       try {
+        await goTo(task.url);
+        await chrome.storage.local.set({ ds_task: { ...task, started: true } });
         const previous = task.edit ? (await until(answerText, 20000)) || '' : '';
         await (task.edit ? sendEdit(task) : sendNew(task));
         sent = true;
         await chrome.storage.local.set({ ds_sent: task.runId });
         result = await waitForReply(previous);
-      } catch (e) { result = { ok: false, error: e.message }; }
+      } catch (e) {
+        if (e instanceof Cancelled || e instanceof Leaving) throw e;
+        result = { ok: false, error: e.message };
+      }
       await chrome.storage.local.set({ ds_result: { ...result, sent, runId: task.runId, chatUrl: location.origin + location.pathname, edits: edits() } });
-    } finally { busy = false; }
+    } catch (e) {
+      if (!(e instanceof Cancelled || e instanceof Leaving)) throw e;
+    } finally {
+      busy = false;
+      if (again) { again = false; run(); }
+    }
   }
   chrome.storage.onChanged.addListener(({ ds_task: change }) => {
     if (!change) return;
-    // Stopped or replaced while waiting for a reply: reload, which drops the old run and picks up any new task.
-    if (busy && (!change.newValue || change.newValue.runId !== current)) location.reload();
-    else run();
+    // Stopped or replaced while running: drop the old run in place (no reload) and pick up any new task.
+    if (busy && (!change.newValue || change.newValue.runId !== current)) { cancelled = true; again = true; } else run();
   });
   chrome.runtime.onMessage.addListener((m, _, reply) => { if (m.type === 'ds.ping') reply(true); });
   run();
