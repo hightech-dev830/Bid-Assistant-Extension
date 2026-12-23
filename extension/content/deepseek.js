@@ -12,7 +12,7 @@
   const all = (sel, el = document) => [...el.querySelectorAll(sel)];
   const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const precedes = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && !a.contains(b);
-  const textOf = (el) => (el.value !== undefined ? el.value : el.textContent) || '';
+  const textOf = (el) => (/^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : el.textContent) || '';
   const editors = () => all('textarea, [contenteditable="true"]').filter(visible);
   const inChat = () => /\/chat\/s\//.test(location.pathname);
   class Cancelled extends Error {} // the task was stopped or replaced
@@ -127,10 +127,66 @@
     throw new Error('The DeepSeek edit box did not open.');
   }
 
+  // ---- the files on the first message -------------------------------------------------
+  function fileData(files) {
+    const data = new DataTransfer();
+    for (const f of files) {
+      const type = f.text ? 'text/plain' : /\.pdf$/i.test(f.name) ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      data.items.add(new File([f.text || Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type }));
+    }
+    return data;
+  }
+  // The message being edited: the editor's widest ancestor that holds neither the reply nor the main message box.
+  function editScope(editor) {
+    const answer = document.querySelector(ANSWER), others = editors().filter((el) => el !== editor);
+    let scope = editor;
+    for (let el = editor.parentElement; el && el !== document.body; el = el.parentElement) {
+      if ((answer && el.contains(answer)) || others.some((o) => el.contains(o))) break;
+      scope = el;
+    }
+    return scope;
+  }
+  // File cards show the name, often cut short with "...", so the start of the name is enough. The typed
+  // text is left out: it mentions deepseek-prompt.txt itself.
+  const stem = (name) => name.replace(/\.[^.]+$/, '').toLowerCase().slice(0, 12);
+  function missingFiles(editor, files) {
+    const scope = editScope(editor), parts = [];
+    const walk = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) if (!editor.contains(n)) parts.push(n.nodeValue);
+    for (const el of all('[title]', scope)) if (!editor.contains(el)) parts.push(el.title);
+    const shown = parts.join(' ').toLowerCase();
+    return files.filter((f) => !shown.includes(stem(f.name)));
+  }
+  // Put back only the files that are gone: by the edit box's own file picker, else by paste, else by drop.
+  async function reattach(editor, files) {
+    const ways = [
+      (lost) => {
+        const picker = all('input[type="file"]', editScope(editor)).pop();
+        if (!picker) return false;
+        picker.files = fileData(lost).files;
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      },
+      (lost) => { editor.focus(); editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: fileData(lost), bubbles: true, cancelable: true })); },
+      (lost) => { const dt = fileData(lost); for (const t of ['dragenter', 'dragover', 'drop']) editor.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })); },
+    ];
+    for (const way of ways) {
+      const lost = missingFiles(editor, files);
+      if (!lost.length) break;
+      if (way(lost) === false) continue;
+      await until(() => !missingFiles(editor, files).length, 5000, 250);
+    }
+    if (missingFiles(editor, files).length) throw new Error('DeepSeek dropped the attached files from the edited message and they could not be re-attached.');
+    await sleep(6000); // DeepSeek refuses to send until it has processed the files
+  }
+
+  // Only the job text is replaced: the prompt file and the initial resume stay on the message.
   async function sendEdit(task) {
     const editor = await openEditor();
+    const files = task.files || [];
+    await sleep(400); // the file cards are drawn just after the box
     setText(editor, task.message);
     await sleep(500);
+    if (files.length && missingFiles(editor, files).length) await reattach(editor, files);
     let button = null;
     for (let scope = editor.parentElement, i = 0; i < 6 && scope && !button; i++, scope = scope.parentElement) button = byText(/^(send|发送)$/i, scope);
     if (button) press(button); else enter(editor);
@@ -140,12 +196,7 @@
     const input = await until(() => editors().pop(), 25000);
     const picker = input && (await until(() => document.querySelector('input[type="file"]'), 5000));
     if (!picker) throw new Error('The DeepSeek message box was not found. Log in at chat.deepseek.com first.');
-    const data = new DataTransfer();
-    for (const f of task.files) {
-      const type = f.text ? 'text/plain' : /\.pdf$/i.test(f.name) ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-      data.items.add(new File([f.text || Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type }));
-    }
-    picker.files = data.files;
+    picker.files = fileData(task.files).files;
     picker.dispatchEvent(new Event('change', { bubbles: true }));
     await sleep(6000); // DeepSeek refuses to send until it has processed the files
     setText(input, task.message);

@@ -338,10 +338,11 @@
       await checkpoint();
       const { dsThreads = {} } = await chrome.storage.local.get('dsThreads');
       const chat = dsThreads[profileId], full = chat && chat.edits >= req.max_edits;
-      const edit = !!chat && !full && chat.version === req.version && !(attempt === 3 && /edit|load/.test(error));
+      // Files that could not be put back on the edited message: start a new chat at once instead.
+      const edit = !!chat && !full && chat.version === req.version && !/re-attached/.test(error) && !(attempt === 3 && /edit|load/.test(error));
       step('draft', (edit ? `Editing the chat (${chat.edits + 1} of ${req.max_edits})` : 'Starting a new chat') + (attempt > 1 ? `, try ${attempt} of 3` : ''));
       const runId = `${id}-${attempt}-${Date.now()}`;
-      const task = { runId, edit, message: req.message, files: edit ? [] : req.files, url: edit ? chat.url : 'https://chat.deepseek.com/', deleteUrl: full ? chat.url : '' };
+      const task = { runId, edit, message: req.message, files: req.files, url: edit ? chat.url : 'https://chat.deepseek.com/', deleteUrl: full ? chat.url : '' };
       const front = attempt > 1; // some page updates only happen in a visible tab, so retries bring it forward
       await send({ type: 'ds.start', task, front });
       const res = await deepseekResult(runId, front);
