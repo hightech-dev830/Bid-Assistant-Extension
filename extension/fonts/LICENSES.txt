@@ -1,0 +1,2 @@
+Bricolage Grotesque, Instrument Sans, JetBrains Mono: SIL Open Font License 1.1 (https://openfontlicense.org)
+Interface icons: Lucide, ISC License (https://lucide.dev/license)

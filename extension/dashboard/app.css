@@ -1,0 +1,40 @@
+/* Additions for features the design files do not cover: login, dialogs, work history, typed answers. */
+:root{color-scheme:light}
+[hidden]{display:none!important}
+a{color:var(--violet-deep)}
+p{text-wrap:pretty}
+input[type=checkbox]:not(.sw){width:19px;height:19px;padding:0;accent-color:var(--violet);flex:none}
+input:disabled,select:disabled{background:var(--canvas);color:var(--ink-3)}
+.head h1{white-space:nowrap}.head .r select{width:220px}
+.logo{flex:none}
+/* login */
+body.out{background:var(--violet)}.out .app{display:block}.out .side{display:none}.out main{display:grid;place-items:center;min-height:100vh;padding:24px}
+.login{width:min(420px,100%);padding:32px}.login .brand{color:var(--violet);padding:0 0 22px;font-size:24px}.login label{margin-bottom:16px}.login .btn{width:100%;margin-top:6px}
+/* messages */
+.msg{border-radius:12px;padding:13px 16px;margin-bottom:18px;background:var(--amber-50);color:var(--amber-ink)}.msg.ok2{background:var(--green-50);color:var(--green)}.msg.r{background:var(--red-50);color:var(--red)}
+.msg ul{margin:4px 0 0;padding-left:20px}
+#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);z-index:9;max-width:80vw;padding:12px 20px;border-radius:12px;background:var(--ink);color:#fff;font-weight:600}#toast.bad{background:var(--red)}
+.blank{padding:70px 30px;text-align:center;color:var(--ink-2)}.blank p{margin-bottom:18px}
+/* applications */
+.apps tbody tr{cursor:pointer}.apps td.wide{white-space:normal;min-width:230px}
+dialog{width:min(880px,94vw);max-height:88vh;margin:auto;padding:30px 32px;border:0;border-radius:20px;color:var(--ink);box-shadow:0 24px 60px -12px #2b0e7a59}dialog::backdrop{background:#1b103680}
+dialog h1{font-size:26px;letter-spacing:-.025em}dialog h2{font-size:18px;margin-top:22px}dialog .g{margin:20px 0}
+pre{margin:9px 0 0;padding:15px 17px;border-radius:12px;background:var(--canvas);font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto}
+.btns{display:flex;gap:10px;margin-top:24px}.btns .danger{margin-left:auto}
+.dh{display:flex;gap:16px;align-items:flex-start;margin-bottom:16px}.dh>div{flex:1}
+/* profiles */
+.plist a+a{margin-top:6px}.plist a:not(.on){background:none}.plist a:not(.on):hover{background:var(--canvas)}.plist a:not(.on) .av{background:var(--violet-100);color:var(--violet-deep)}
+.tick{display:flex;align-items:center;gap:11px;cursor:pointer;font-size:15px}
+.sech>div{min-width:0}.sech .btn{flex:none}
+/* answers: one profile at a time, so there is no "applies to" column */
+.row{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) 124px;padding-block:8px}.row>p{font-weight:600}
+.row.fixed{background:#fff}.saved{display:none;align-items:center;gap:6px;color:var(--green);font-size:14px;font-weight:600}.row.fixed .saved{display:flex}.need .row.fixed:not(.dirty) .save{display:none}.saved .i{width:16px;height:16px;stroke-width:3}
+.row .chips{display:flex;flex-wrap:wrap;gap:7px}.chips button{height:36px;padding:0 14px;border:1px solid var(--field);border-radius:9px;background:#fff;font-weight:600;font-size:14px;cursor:pointer}
+.chips button:hover{border-color:#A59DBD;background:var(--canvas)}.chips button.on{background:var(--violet);border-color:var(--violet);color:#fff}
+.row textarea{min-height:76px}
+.tools select{flex:none}
+@media(max-width:760px){.row{grid-template-columns:1fr}.tools{flex-wrap:wrap}.search{flex:1 1 100%}main{padding:20px 16px}}
+/* small fits */
+.todo a span{white-space:nowrap}.tick input{margin:0!important}
+.row.instant .save{display:none}
+.drop .sub{display:block}

@@ -1,0 +1,450 @@
+// Floating button, panel, and the run controller (generate, autofill, pause, stop).
+(() => {
+  if (window.top !== window || globalThis.__bidMain) return;
+  globalThis.__bidMain = true;
+
+  const send = (msg) => chrome.runtime.sendMessage(msg);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function api(method, path, body) {
+    const r = await send({ type: 'api', method, path, body });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'Request failed');
+    return r.data;
+  }
+  class Stopped extends Error {}
+  class NeedsConfirm extends Error {}
+
+  // ---- UI ---------------------------------------------------------------
+  const icon = (d) => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const logo = (size) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect y="17" width="7" height="7" rx="2" opacity=".6"/><rect x="8.5" y="17" width="7" height="7" rx="2" opacity=".8"/><rect x="8.5" y="8.5" width="7" height="7" rx="2" opacity=".8"/><rect x="17" y="17" width="7" height="7" rx="2"/><rect x="17" y="8.5" width="7" height="7" rx="2"/><rect x="17" width="7" height="7" rx="2"/></svg>`;
+  // Lucide icons (ISC)
+  const I = {
+    bolt: icon('<path d="M15.914 4a1.5 1.5 0 0 0-2.474-1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5.5 0 0 1 .471.666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9-9A1.5 1.5 0 0 0 18.5 10h-3.997a.5.5 0 0 1-.472-.667z"/>'),
+    close: icon('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
+    done: icon('<path d="M20 6 9 17l-5-5"/>'),
+    fail: icon('<path d="M12 5v8"/><path d="M12 19h.01"/>'),
+    active: icon('<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'),
+    paused: icon('<path d="M9 5v14"/><path d="M15 5v14"/>'),
+  };
+  const host = document.createElement('div');
+  host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0;';
+  const root = host.attachShadow({ mode: 'open' });
+  // Same tokens as dashboard/theme.css; the page's own styles cannot reach in here.
+  root.innerHTML = `
+  <style>
+    :host { --violet:#5B21E6; --violet-deep:#4313B8; --violet-press:#360E98; --violet-100:#E6DEFC; --violet-50:#F3EFFE;
+      --ink:#1B1036; --ink-2:#5D5476; --ink-3:#756D8C; --canvas:#F4F3F9; --line:#E2DFEC; --field:#CBC6DA; --ghost:#EEECF5; --amber:#FFB224;
+      --display:BidDisplay,system-ui,sans-serif; --body:BidBody,system-ui,sans-serif; }
+    * { box-sizing:border-box; margin:0; letter-spacing:normal; }
+    [hidden] { display:none !important; }
+    button, input, select { font:inherit; color:inherit; }
+    :focus-visible { outline:3px solid #A98BFF; outline-offset:2px; }
+    .i { width:19px; height:19px; flex:none; display:block; stroke-width:2; }
+
+    .dock { position:fixed; display:grid; background:var(--violet); box-shadow:0 10px 28px -6px #2b0e7a80; overflow:hidden; touch-action:none; }
+    .dock.right { border-radius:16px 0 0 16px; } .dock.left { border-radius:0 16px 16px 0; } .dock.moving { border-radius:16px; }
+    .dock button { width:54px; height:54px; border:0; padding:0; background:none; color:#fff; display:grid; place-items:center; cursor:pointer; }
+    .dock button + button { border-top:1px solid #8052F2; } .dock button:hover { background:var(--violet-deep); }
+    .dock button:focus-visible { outline-offset:-5px; } .dock.moving button { cursor:grabbing; }
+    .dot { position:absolute; top:9px; right:9px; width:10px; height:10px; border-radius:3px; background:var(--amber); pointer-events:none; }
+
+    .bp { position:fixed; width:352px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); display:flex; flex-direction:column; background:#fff; color:var(--ink);
+      border-radius:20px; overflow:hidden; box-shadow:0 0 0 1px #1b103614, 0 24px 60px -12px #2b0e7a59; font:500 15px/1.45 var(--body); -webkit-font-smoothing:antialiased; }
+    header { flex:none; background:var(--violet); color:#fff; padding:14px 18px 18px; cursor:grab; touch-action:none; user-select:none; } header:active { cursor:grabbing; }
+    .top { display:flex; align-items:center; gap:9px; font:700 16px var(--display); margin-bottom:16px; }
+    .top button { background:none; border:0; color:#fff; padding:5px; border-radius:7px; cursor:pointer; } .top button:hover { background:var(--violet-deep); }
+    #dash { font:600 14px var(--body); margin-left:auto; padding:5px 8px; } #close { margin-right:-5px; }
+    h2 { font:700 22px/1.15 var(--display); letter-spacing:-.025em; margin-bottom:10px; text-wrap:balance; overflow-wrap:anywhere; }
+    .facts { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:14px; color:#F0EAFF; } .facts .flag { color:var(--amber); font-weight:600; }
+
+    .b { padding:16px 18px 18px; display:grid; gap:12px; overflow-y:auto; } #idle { display:grid; gap:12px; }
+    label { display:block; margin-bottom:6px; font-size:14px; font-weight:600; }
+    select, input { width:100%; height:44px; padding:0 14px; border:1px solid var(--field); border-radius:10px; background:#fff; }
+    select:hover, input:hover { border-color:#A59DBD; } select:focus, input:focus { outline:3px solid var(--violet-100); outline-offset:0; border-color:var(--violet); }
+    select:disabled { background-color:var(--canvas); color:var(--ink-3); opacity:1; }
+    select { appearance:none; padding-right:38px; background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%235D5476' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 13px center; }
+    .btn { width:100%; height:44px; padding:0 8px; border:0; border-radius:10px; background:var(--violet); color:#fff; font-size:14.5px; font-weight:600; display:flex; align-items:center; justify-content:center; gap:9px; cursor:pointer; white-space:nowrap; }
+    .btn:hover { background:var(--violet-deep); } .btn:active { background:var(--violet-press); } .btn:disabled { opacity:.45; pointer-events:none; }
+    .btn.soft { background:var(--violet-50); color:var(--violet-deep); } .btn.soft:hover { background:var(--violet-100); }
+    .btn.line { background:#fff; color:var(--ink); box-shadow:inset 0 0 0 1px var(--field); } .btn.line:hover { background:var(--canvas); }
+    .main { height:54px; font-size:16px; justify-content:flex-start; padding:0 16px; gap:12px; } .main small { margin-left:auto; font-size:13px; font-weight:500; color:var(--violet-100); }
+    .duo { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+
+    .paste { border-top:1px solid var(--line); margin:4px -18px 0; padding:14px 18px 0; display:grid; gap:10px; }
+    textarea { width:100%; padding:12px 14px; border:1px solid var(--field); border-radius:10px; background:#fff; color:inherit; font:400 13.5px/1.5 Consolas,monospace; resize:vertical; }
+    .run { list-style:none; padding:4px 0 0; } .run:empty { display:none; }
+    .run li { display:flex; gap:14px; position:relative; padding-bottom:18px; color:var(--ink-3); } .run li:last-child { padding-bottom:0; }
+    .run li:not(:last-child)::before { content:""; position:absolute; left:13px; top:28px; bottom:0; width:2px; background:var(--line); }
+    .run em { width:28px; height:28px; border-radius:8px; background:var(--ghost); flex:none; display:grid; place-items:center; } .run em .i { width:16px; height:16px; stroke-width:3; }
+    .run div { min-width:0; flex:1; } .run b { display:block; font-weight:600; line-height:28px; } .run span { display:block; font-size:14px; color:var(--ink-2); overflow-wrap:anywhere; }
+    .run .done, .run .active, .run .fail { color:var(--ink); }
+    .run .done em { background:#0B7A53; color:#fff; } .run .done::before { background:#0B7A53 !important; }
+    .run .active em { background:var(--violet); color:#fff; } .run .active .i { animation:sp 1s linear infinite; }
+    .run .paused em { background:var(--amber); color:var(--ink); } .run .paused .i { animation:none; } .run .fail em { background:#B4232F; color:#fff; }
+    .bar { height:8px; border-radius:3px; background:var(--ghost); overflow:hidden; } .bar div { height:100%; width:0; background:var(--violet); }
+    #notes { display:grid; gap:10px; } #notes:empty { display:none; }
+    .note { padding:11px 14px; border-radius:12px; font-size:14px; overflow-wrap:anywhere; } .note ul { margin-top:4px; padding-left:18px; }
+    .note.warn { background:#FFF6E3; color:#7A4A00; } .note.err { background:#FDECEC; color:#B4232F; } .note.ok { background:#E2F5EC; color:#0B7A53; }
+    @keyframes sp { to { transform:rotate(1turn); } }
+    @media (prefers-reduced-motion:reduce) { .run .i { animation:none !important; } }
+  </style>
+  <div class="dock right" id="fab">
+    <button id="open" aria-label="Open Bid Assistant" title="Open Bid Assistant. Drag to move.">${logo(24)}</button>
+    <button id="quick" aria-label="Auto apply" title="Auto apply">${I.bolt}</button>
+    <span class="dot" id="dot" hidden></span>
+  </div>
+  <section class="bp" id="panel" role="dialog" aria-label="Bid Assistant" hidden>
+    <header id="head"><div class="top">${logo(18)}Bid Assistant<button id="dash">Dashboard</button><button id="close" aria-label="Close" title="Close">${I.close}</button></div>
+      <h2 id="jTitle"></h2><div class="facts" id="jMeta"></div></header>
+    <div class="b">
+      <div id="companyRow" hidden><label for="company">Company name (not found on this page)</label><input id="company"></div>
+      <select id="profile" aria-label="Profile"></select>
+      <div id="idle"><button class="btn main" id="auto">${I.bolt}Auto apply<small>Generate + autofill</small></button>
+        <div class="duo"><button class="btn soft" id="gen">Generate resume</button><button class="btn soft" id="fill">Autofill page</button></div></div>
+      <ol class="run" id="steps" aria-live="polite"></ol>
+      <div class="bar" id="bar" hidden><div></div></div>
+      <div class="duo" id="running" hidden><button class="btn soft" id="pause">Pause</button><button class="btn line" id="stop">Stop</button></div>
+      <div id="notes" aria-live="polite"></div>
+      <div class="paste" id="paste" hidden><button class="btn soft" id="copyPrompt">Copy the DeepSeek prompt</button>
+        <textarea id="pasteText" rows="3" aria-label="DeepSeek JSON" placeholder="Paste the DeepSeek JSON here to continue manually"></textarea><button class="btn line" id="pasteGo">Continue with pasted JSON</button></div>
+    </div>
+  </section>`;
+  document.documentElement.appendChild(host);
+  const $ = (id) => root.getElementById(id);
+  const fab = $('fab'), panel = $('panel');
+
+  // Fonts must be registered on the page itself, and as data so a site's font policy cannot block them.
+  let fontsLoaded = false;
+  async function loadFonts() {
+    if (fontsLoaded) return;
+    fontsLoaded = true;
+    for (const [family, file, weight] of [['BidDisplay', 'bricolage-grotesque', '200 800'], ['BidBody', 'instrument-sans', '400 700']]) {
+      try {
+        const bytes = Uint8Array.from(atob(await send({ type: 'font', name: file })), (c) => c.charCodeAt(0));
+        document.fonts.add(await new FontFace(family, bytes, { weight }).load());
+      } catch { /* system font is used instead */ }
+    }
+  }
+
+  // ---- dragging (positions are remembered across sites) --------------------
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+  let pos = { side: 'right', fabY: 0.45, panel: null };
+  function place() {
+    const { clientWidth: w } = document.documentElement, h = innerHeight;
+    fab.className = `dock ${pos.side}`;
+    fab.style.top = clamp(pos.fabY * h, 0, h - fab.offsetHeight) + 'px';
+    fab.style.left = (pos.side === 'right' ? w - fab.offsetWidth : 0) + 'px';
+    if (panel.hidden) return;
+    const at = pos.panel || { x: pos.side === 'right' ? w - 418 : 66, y: pos.fabY * h - 160 };
+    panel.style.left = clamp(at.x, 8, w - panel.offsetWidth - 8) + 'px';
+    panel.style.top = clamp(at.y, 8, h - Math.min(panel.offsetHeight, h - 16) - 8) + 'px';
+  }
+  function draggable(handle, target, onEnd, onClick) {
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button || (handle !== fab && e.target.closest('button'))) return;
+      const pressed = e.target; // read now: once the event ends the browser hides shadow elements
+      const box = target.getBoundingClientRect(), dx = e.clientX - box.left, dy = e.clientY - box.top;
+      let moved = false;
+      handle.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        if (!moved && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 5) return;
+        moved = true;
+        if (target === fab) fab.className = 'dock moving';
+        target.style.left = clamp(ev.clientX - dx, 0, document.documentElement.clientWidth - box.width) + 'px';
+        target.style.top = clamp(ev.clientY - dy, 0, innerHeight - (target === fab ? box.height : 46)) + 'px';
+      };
+      const up = () => {
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        if (moved) { onEnd(target.getBoundingClientRect()); place(); chrome.storage.local.set({ panelPos: pos }); } else if (onClick) onClick(pressed);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    });
+  }
+  const press = (el) => (el.closest('#quick') ? quickApply() : toggle());
+  draggable(fab, fab, (r) => { pos.side = r.left + r.width / 2 < innerWidth / 2 ? 'left' : 'right'; pos.fabY = r.top / innerHeight; }, press);
+  draggable($('head'), panel, (r) => { pos.panel = { x: r.left, y: r.top }; });
+  fab.addEventListener('click', (e) => { if (!e.detail) press(e.target); }); // keyboard only; the pointer is handled above
+  addEventListener('resize', place);
+  new ResizeObserver(place).observe(panel);
+  chrome.storage.local.get('panelPos').then(({ panelPos }) => { if (panelPos) pos = { ...pos, ...panelPos }; place(); });
+
+  // ---- state and rendering --------------------------------------------------
+  let job = null, profiles = [], settings = {}, pending = null, runState = null; // runState: { paused, stopped, appId, steps }
+  const confirmed = new Set();
+
+  function note(kind, text, items = []) {
+    const div = document.createElement('div');
+    div.className = 'note ' + kind;
+    div.textContent = text;
+    if (items.length) {
+      const ul = document.createElement('ul');
+      for (const item of items) ul.appendChild(document.createElement('li')).textContent = item;
+      div.appendChild(ul);
+    }
+    $('notes').appendChild(div);
+  }
+  const STEP = { save: 'Read the job', draft: 'Draft with DeepSeek', write: 'Finish with Claude', docs: 'Create Word and PDF files', form: 'Read the form', fill: 'Autofill the form' };
+  const PLAN = { gen: ['save', 'draft', 'write', 'docs'], fill: ['form', 'fill'], auto: ['save', 'draft', 'write', 'docs', 'form', 'fill'],
+    pasteGen: ['write', 'docs'], pasteAuto: ['write', 'docs', 'form', 'fill'] };
+  function renderSteps() {
+    $('steps').textContent = '';
+    for (const s of runState ? runState.steps : []) {
+      const li = document.createElement('li'), mark = document.createElement('em'), text = document.createElement('div');
+      const look = runState.paused && s.state === 'active' ? 'paused' : s.state;
+      li.className = s.state + (look === 'paused' ? ' paused' : '');
+      mark.innerHTML = I[look] || '';
+      text.appendChild(document.createElement('b')).textContent = STEP[s.id];
+      if (s.detail) text.appendChild(document.createElement('span')).textContent = s.detail;
+      li.append(mark, text);
+      $('steps').appendChild(li);
+    }
+  }
+  // Everything before `id` is done and `id` is now running (or done too).
+  function step(id, detail = '', state = 'active') {
+    const at = runState.steps.findIndex((s) => s.id === id);
+    runState.steps.forEach((s, i) => { if (i < at) { s.state = 'done'; s.detail = ''; } });
+    Object.assign(runState.steps[at], { state, detail });
+    renderSteps();
+  }
+
+  function showJob() {
+    job = globalThis.__bidExtract.extractJob();
+    $('jTitle').textContent = job.title || 'No job title found';
+    $('companyRow').hidden = !!job.company;
+    $('jMeta').textContent = '';
+    const fact = (text, flag) => { if (text) Object.assign($('jMeta').appendChild(document.createElement('span')), { textContent: text, className: flag ? 'flag' : '' }); };
+    fact(job.company);
+    fact(job.is_remote === true ? 'Remote' : job.is_remote === false ? 'Not remote' : 'Remote not confirmed', job.is_remote !== true);
+    fact(job.salary);
+    fact(job.description.length < 200 ? 'No description found' : `JD ${job.description.length} chars`, job.description.length < 200);
+  }
+  function showReadiness() {
+    if (runState) return;
+    $('notes').textContent = '';
+    const p = profiles.find((x) => x.id === Number($('profile').value));
+    const ready = p && !p.problems.length;
+    $('auto').disabled = $('gen').disabled = !ready;
+    $('fill').disabled = !p;
+    if (p && !ready) note('warn', 'This profile is not ready to generate resumes:', p.problems);
+  }
+  async function load() {
+    $('notes').textContent = '';
+    ['auto', 'gen', 'fill'].forEach((id) => { $(id).disabled = true; });
+    const { token } = await chrome.storage.local.get('token');
+    if (!token) return note('warn', 'Open the dashboard and log in first.');
+    try {
+      [profiles, settings] = await Promise.all([api('GET', '/api/profiles'), api('GET', '/api/settings')]);
+      STEP.write = settings.claude_provider === 'openai' ? 'Finish with OpenAI' : 'Finish with Claude';
+      $('profile').textContent = '';
+      for (const p of profiles) $('profile').add(new Option(p.name, p.id, false, p.id === settings.active_profile_id));
+      if (!profiles.length) return note('warn', 'Add a profile in the dashboard first.');
+      showReadiness();
+    } catch (e) { note('err', e.message); }
+  }
+  function toggle(open = panel.hidden) {
+    panel.hidden = !open;
+    place();
+    if (!open) return;
+    loadFonts();
+    if (!runState) { $('steps').textContent = ''; $('bar').hidden = true; showJob(); return load(); }
+  }
+  // Launcher bolt: open the panel and start Auto apply once the profile is known to be ready.
+  let starting = false;
+  async function quickApply() {
+    if (starting) return;
+    starting = true;
+    try { await toggle(true); if (!runState && !$('auto').disabled) $('auto').click(); } finally { starting = false; }
+  }
+  $('close').onclick = () => toggle(false);
+  $('dash').onclick = () => send({ type: 'openDashboard' });
+  $('profile').onchange = () => { showReadiness(); api('PUT', '/api/settings', { active_profile_id: Number($('profile').value) }).catch(() => {}); };
+
+  // ---- run control ------------------------------------------------------------
+  async function checkpoint() {
+    while (runState.paused && !runState.stopped) await sleep(150);
+    if (runState.stopped) throw new Stopped();
+  }
+  const backendControl = (action) => (runState.appId ? api('POST', `/api/applications/${runState.appId}/control`, { action }).catch(() => {}) : null);
+  $('pause').onclick = () => {
+    runState.paused = !runState.paused;
+    $('pause').textContent = runState.paused ? 'Continue' : 'Pause';
+    renderSteps();
+    backendControl(runState.paused ? 'pause' : 'resume');
+  };
+  $('stop').onclick = () => { runState.stopped = true; $('stop').disabled = true; backendControl('stop'); };
+
+  async function confirmOnce(key, message) {
+    if (confirmed.has(key)) return;
+    confirmed.add(key);
+    throw new NeedsConfirm(message + ' Press the button again to continue.');
+  }
+
+  async function generate(mode) {
+    const profileId = Number($('profile').value);
+    if (job.description.length < 200) throw new Error('No job description found. Select the description text on the page, then try again.');
+    if (!job.company) job.company = $('company').value.trim();
+    if (!job.company) throw new Error('Enter the company name above, then try again.');
+    if (job.is_remote !== true) await confirmOnce('remote ' + job.url, job.is_remote === false ? 'This role does not look remote.' : 'This page does not confirm the role is remote.');
+    step('save');
+    const started = await api('POST', '/api/applications/start', { job, profile_id: profileId, mode });
+    const id = started.application.id;
+    if (started.duplicate && !confirmed.has('again ' + job.url + profileId)) {
+      await api('DELETE', `/api/applications/${id}`);
+      await confirmOnce('again ' + job.url + profileId, `This profile already has an application for this job (${started.duplicate.created_at.slice(0, 10)}).`);
+    }
+    if (settings.use_deepseek) {
+      try { await draft(id, profileId); } catch (e) {
+        if (e instanceof Stopped) await api('PUT', `/api/applications/${id}`, { status: 'stopped' }).catch(() => {});
+        else pending = { id, profileId, auto: mode === 'auto' };
+        throw e;
+      }
+    }
+    await finish(id, profileId);
+  }
+
+  // First draft in the DeepSeek web chat: edit the same message for each job, new chat after the edit limit.
+  async function draft(id, profileId) {
+    const req = await api('GET', `/api/applications/${id}/draft-request`);
+    let error = '';
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await checkpoint();
+      const { dsThreads = {} } = await chrome.storage.local.get('dsThreads');
+      const chat = dsThreads[profileId], full = chat && chat.edits >= req.max_edits;
+      const edit = !!chat && !full && chat.version === req.version && !(attempt === 3 && /edit|load/.test(error));
+      step('draft', (edit ? `Editing the chat (${chat.edits + 1} of ${req.max_edits})` : 'Starting a new chat') + (attempt > 1 ? `, try ${attempt} of 3` : ''));
+      const runId = `${id}-${attempt}-${Date.now()}`;
+      const task = { runId, edit, message: req.message, files: edit ? [] : req.files, url: edit ? chat.url : 'https://chat.deepseek.com/', deleteUrl: full ? chat.url : '' };
+      const front = attempt > 1; // some page updates only happen in a visible tab, so retries bring it forward
+      await send({ type: 'ds.start', task, front });
+      const res = await deepseekResult(runId, front);
+      if (res.sent) {
+        dsThreads[profileId] = { url: res.chatUrl, version: req.version, edits: Math.max(res.edits || 0, edit ? chat.edits + 1 : 0) };
+        await chrome.storage.local.set({ dsThreads });
+      }
+      error = res.error;
+      if (res.ok) { try { return await api('POST', `/api/applications/${id}/draft`, { json: res.json }); } catch (e) { error = e.message; } }
+    }
+    throw new Error(`DeepSeek: ${error} You can run it by hand and paste the JSON below.`);
+  }
+  async function deepseekResult(runId, front) {
+    let away = front;
+    const back = async () => { if (away) { away = false; await send({ type: 'ds.back' }); } };
+    try {
+      for (const end = Date.now() + 8 * 60000; Date.now() < end; await sleep(400)) {
+        await checkpoint();
+        const { ds_result: r, ds_sent } = await chrome.storage.local.get(['ds_result', 'ds_sent']);
+        if (ds_sent === runId) await back();
+        if (r && r.runId === runId) return r;
+      }
+      return { ok: false, error: 'No reply in time.' };
+    } catch (e) { await chrome.storage.local.set({ ds_task: null }); throw e; } finally { await back(); }
+  }
+
+  // Final resume and cover letter, then the Word and PDF files.
+  async function finish(id, profileId) {
+    await checkpoint();
+    step('write', 'The cover letter comes with it.');
+    await api('POST', `/api/applications/${id}/generate`);
+    runState.appId = id;
+    if (runState.stopped) backendControl('stop'); else if (runState.paused) backendControl('pause');
+    for (;;) {
+      await sleep(1500);
+      const a = await api('GET', `/api/applications/${id}`);
+      if (a.status === 'generating') {
+        if (a.stage === 'documents' && !runState.docs) { runState.docs = true; step('docs'); }
+        continue;
+      }
+      runState.appId = null;
+      if (a.status === 'stopped') throw new Stopped();
+      if (a.status === 'error') throw new Error(a.error || 'Generation failed.');
+      step('docs', '', 'done');
+      await chrome.storage.local.set({ lastApp: { id, profileId, title: a.job.title, company: a.job.company } });
+      note('ok', 'Resume pack saved to ' + a.output_dir);
+      if (a.error) note('warn', a.error);
+      if (a.review_notes.length) note('warn', 'Check before sending:', a.review_notes.slice(0, 8));
+      return;
+    }
+  }
+
+  async function autofill() {
+    const { lastApp } = await chrome.storage.local.get('lastApp');
+    if (!lastApp) throw new Error('Generate a resume first. Autofill attaches the latest one.');
+    if (lastApp.profileId !== Number($('profile').value)) throw new Error('The latest resume belongs to a different profile. Switch profile or generate a new one.');
+    step('form', `Using the resume for ${lastApp.company}`);
+    const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
+    const fields = frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
+    if (!fields.length) throw new Error('No form fields found on this page.');
+    const todo = fields.filter((f) => !f.filled);
+    const match = await api('POST', `/api/applications/${lastApp.id}/autofill-match`, { fields: todo });
+    const entries = Object.entries(match.values), files = {};
+    let filled = fields.length - todo.length, n = 0;
+    $('bar').hidden = false;
+    step('fill');
+    for (const [key, v] of entries) {
+      await checkpoint();
+      step('fill', `${++n} of ${entries.length}: ${(v.label || 'field').slice(0, 60)}`);
+      if (v.file && !files[v.file]) files[v.file] = await api('GET', `/api/applications/${lastApp.id}/files/${v.file}`);
+      const [frameId, idx] = key.split(':').map(Number);
+      if (await send({ type: 'frames.fill', frameId, idx, value: v.file ? { file: files[v.file] } : { value: v.value } })) filled++;
+      $('bar').firstElementChild.style.width = (n / entries.length) * 100 + '%';
+      await sleep(120);
+    }
+    step('fill', '', 'done');
+    await api('POST', `/api/applications/${lastApp.id}/autofill-result`, { total: fields.length, filled });
+    note(filled === fields.length ? 'ok' : 'warn', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
+    if (match.unanswered.length) note('warn', 'These need an answer (saved to your Answers page):', match.unanswered.slice(0, 8));
+    return `Autofill completed ${filled}/${fields.length}.`;
+  }
+
+  async function run(plan, fn) {
+    if (runState) return;
+    runState = { paused: false, stopped: false, appId: null, steps: PLAN[plan].map((id) => ({ id, state: '', detail: '' })) };
+    renderSteps(); $('notes').textContent = ''; $('bar').hidden = true; $('bar').firstElementChild.style.width = '0';
+    $('idle').hidden = true; $('running').hidden = false; $('dot').hidden = false; $('profile').disabled = true; $('paste').hidden = true;
+    $('pause').textContent = 'Pause'; $('stop').disabled = false;
+    try {
+      const message = await fn();
+      pending = null;
+      runState.steps = []; $('bar').hidden = true; // the notes now say what happened
+      send({ type: 'notify', title: 'Bid Assistant', message });
+    } catch (e) {
+      // Nothing started (a warning came first): show the message alone. Otherwise mark where it ended.
+      if (runState.steps.every((s) => !s.state) || e instanceof NeedsConfirm) runState.steps = [];
+      runState.steps.forEach((s) => { if (s.state === 'active') s.state = 'fail'; });
+      if (e instanceof Stopped) note('warn', 'Stopped.');
+      else if (e instanceof NeedsConfirm) note('warn', e.message);
+      else { note('err', e.message); send({ type: 'notify', title: 'Bid Assistant stopped', message: e.message.slice(0, 200) }); }
+    } finally {
+      runState.paused = false;
+      renderSteps();
+      runState = null;
+      $('idle').hidden = false; $('running').hidden = true; $('dot').hidden = true; $('profile').disabled = false; $('paste').hidden = !pending;
+    }
+  }
+  const plan = (name) => { PLAN.now = PLAN[name].filter((s) => s !== 'draft' || settings.use_deepseek); return 'now'; };
+  // Starting over replaces a run that was waiting for a pasted draft.
+  const fresh = async () => { showJob(); if (pending) { await api('DELETE', `/api/applications/${pending.id}`).catch(() => {}); pending = null; } };
+  $('gen').onclick = () => run(plan('gen'), async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
+  $('fill').onclick = () => run('fill', autofill);
+  $('auto').onclick = () => run(plan('auto'), async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
+  $('pasteGo').onclick = () => {
+    const { id, profileId, auto } = pending;
+    run(auto ? 'pasteAuto' : 'pasteGen', async () => {
+      await api('POST', `/api/applications/${id}/draft`, { text: $('pasteText').value });
+      await finish(id, profileId);
+      $('pasteText').value = '';
+      return 'Resume generated successfully.' + (auto ? ' ' + await autofill() : '');
+    });
+  };
+  $('copyPrompt').onclick = async () => {
+    try {
+      const r = await api('GET', `/api/applications/${pending.id}/draft-request`);
+      await navigator.clipboard.writeText([...r.files.map((f) => (f.text ? `${f.name}:\n${f.text}` : `(Attach your initial resume: ${f.name})`)), `JOB:\n${r.message}`].join('\n\n---\n\n'));
+      $('copyPrompt').textContent = 'Copied';
+      setTimeout(() => { $('copyPrompt').textContent = 'Copy the DeepSeek prompt'; }, 1500);
+    } catch (e) { note('err', e.message); }
+  };
+})();

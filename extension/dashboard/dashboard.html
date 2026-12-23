@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Bid Assistant</title>
+  <link rel="icon" href="../icons/48.png">
+  <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="dashboard.css"><link rel="stylesheet" href="app.css">
+</head>
+<body class="out">
+  <div class="app">
+    <aside class="side">
+      <div class="brand" id="brand"></div>
+      <nav class="nav" id="links"></nav>
+      <div class="who"><div class="av" id="whoAv"></div><span>Signed in as<strong id="who"></strong></span><button id="logout" aria-label="Log out" title="Log out"></button></div>
+    </aside>
+    <main id="view"></main>
+  </div>
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status" hidden></div>
+  <script src="ui.js"></script><script src="pages.js"></script><script src="dashboard.js"></script>
+</body>
+</html>

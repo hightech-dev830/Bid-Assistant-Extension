@@ -1,0 +1,205 @@
+"""Jobs, applications, the generation pipeline, autofill matching."""
+import base64
+import hashlib
+from pathlib import Path
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Application, ApplicationEvent, Job, User, now
+from ..security import current_user, get_settings
+from ..services import facts, llm, pipeline
+from ..services.autofill import match_fields
+from ..services.resume_utils import extract_json
+from .core import own_profile
+
+router = APIRouter(prefix="/api")
+MIME = {"pdf": "application/pdf",
+        "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+STATUSES = ["started", "generating", "stopped", "generated", "filled", "applied", "interview", "offer", "rejected", "error"]
+
+
+def app_out(a: Application, full: bool = False) -> dict:
+    j = a.job
+    out = {
+        "id": a.id, "status": a.status, "paused": pipeline.is_paused(a.id), "stage": a.stage, "error": a.error, "mode": a.mode,
+        "profile_id": a.profile_id, "profile_name": a.profile.name if a.profile else "",
+        "resume_name": a.resume_name, "output_dir": a.output_dir,
+        "autofill_total": a.autofill_total, "autofill_filled": a.autofill_filled, "notes": a.notes,
+        "created_at": a.created_at.isoformat(), "applied_at": a.applied_at.isoformat() if a.applied_at else None,
+        "job": {"id": j.id, "url": j.url, "title": j.title, "company": j.company, "location": j.location,
+                "salary": j.salary, "is_remote": j.is_remote, "source": j.source},
+    }
+    if full:
+        out["job"]["description"] = j.description
+        out.update(resume_json=a.resume_json, review_notes=a.review_notes or [], cover_letter=a.cover_letter,
+                   files=sorted((a.files or {}).keys()))
+    return out
+
+
+def own_app(db: Session, user: User, app_id: int) -> Application:
+    a = db.get(Application, app_id)
+    if not a or a.user_id != user.id:
+        raise HTTPException(404, "Application not found")
+    return a
+
+
+def _require_ready(db: Session, user: User, profile) -> None:
+    problems = facts.problems(profile)
+    if problems:
+        raise HTTPException(400, "This profile is not ready. " + " ".join(problems))
+    if not get_settings(db, user.id)["save_dir"]:
+        raise HTTPException(400, "Choose a save folder in Settings first.")
+
+
+@router.post("/applications/start")
+def start(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Record the job and open an application for it."""
+    profile = own_profile(db, user, int(body.get("profile_id") or 0))
+    _require_ready(db, user, profile)
+    data = body.get("job") or {}
+    url = (data.get("url") or "").strip()
+    if not url or not (data.get("description") or "").strip():
+        raise HTTPException(400, "Job link and description are required")
+    previous = db.query(Application).join(Job).filter(
+        Application.user_id == user.id, Application.profile_id == profile.id, Job.url == url,
+        Application.status.notin_(["started", "stopped", "error"])).order_by(Application.id.desc()).first()
+    job = db.query(Job).filter(Job.user_id == user.id, Job.url == url).first() or Job(user_id=user.id, url=url)
+    for key in ("source", "title", "company", "location", "salary", "description"):
+        setattr(job, key, str(data.get(key) or "")[:290] if key != "description" else str(data.get(key) or ""))
+    job.is_remote = data.get("is_remote")
+    db.add(job)
+    db.flush()
+    app = Application(user_id=user.id, profile_id=profile.id, job_id=job.id, mode=body.get("mode") or "auto")
+    db.add(app)
+    db.commit()
+    return {"application": app_out(app),
+            "duplicate": {"id": previous.id, "created_at": previous.created_at.isoformat(), "status": previous.status} if previous else None}
+
+
+@router.get("/applications")
+def list_applications(q: str = "", status: str = "", profile_id: int = 0, page: int = 1, page_size: int = 20,
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    query = db.query(Application).join(Job).filter(Application.user_id == user.id)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(Job.title.ilike(like), Job.company.ilike(like), Job.url.ilike(like),
+                                 Application.resume_name.ilike(like), Job.description.ilike(like)))
+    if status:
+        query = query.filter(Application.status == status)
+    if profile_id:
+        query = query.filter(Application.profile_id == profile_id)
+    total = query.count()
+    rows = query.order_by(Application.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return {"total": total, "page": page, "page_size": page_size, "statuses": STATUSES,
+            "items": [app_out(a) for a in rows]}
+
+
+@router.get("/applications/{app_id}")
+def get_application(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    out = app_out(a, full=True)
+    events = db.query(ApplicationEvent).filter(ApplicationEvent.application_id == a.id).order_by(ApplicationEvent.id)
+    out["events"] = [{"type": e.type, "detail": e.detail, "created_at": e.created_at.isoformat()} for e in events]
+    return out
+
+
+@router.put("/applications/{app_id}")
+def update_application(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    if "notes" in body:
+        a.notes = body["notes"]
+    if body.get("status") in STATUSES and body["status"] != a.status:
+        db.add(ApplicationEvent(application_id=a.id, type="status", detail={"from": a.status, "to": body["status"]}))
+        a.status = body["status"]
+        if a.status == "applied" and not a.applied_at:
+            a.applied_at = now()
+    db.commit()
+    return app_out(a)
+
+
+@router.delete("/applications/{app_id}")
+def delete_application(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    db.query(ApplicationEvent).filter(ApplicationEvent.application_id == a.id).delete()
+    db.delete(a)  # generated files on disk are kept
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/applications/{app_id}/draft-request")
+def draft_request(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """What to send to DeepSeek. The files stay attached when the message is edited for the next job,
+    so `version` changes with them and tells the extension to start a new chat."""
+    a = own_app(db, user, app_id)
+    _require_ready(db, user, a.profile)
+    files = llm.draft_files(a.profile)
+    return {"files": files, "version": hashlib.sha1("".join(f.get("text") or f["b64"] for f in files).encode()).hexdigest(),
+            "message": pipeline.job_text(a.job) + "\n\nFollow deepseek-prompt.txt and use only the attached resume. Reply with the JSON object only.",
+            "max_edits": int(get_settings(db, user.id)["deepseek_max_edits"] or 6)}
+
+
+@router.post("/applications/{app_id}/draft")
+def save_draft(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """DeepSeek's reply, as `json` from the page or `text` pasted by hand."""
+    a = own_app(db, user, app_id)
+    draft = body.get("json") or extract_json(body.get("text") or "")
+    if not isinstance(draft, dict) or not facts.clean(draft)["experience"]:
+        raise HTTPException(400, "That is not a resume draft in JSON.")
+    a.draft_json = draft
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/applications/{app_id}/generate")
+def generate(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    if a.status == "generating":
+        raise HTTPException(409, "Generation already running")
+    _require_ready(db, user, a.profile)
+    a.status, a.stage, a.error = "generating", "queued", ""
+    db.commit()
+    pipeline.start_generation(a.id)
+    return {"ok": True}
+
+
+@router.post("/applications/{app_id}/control")
+def control(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    own_app(db, user, app_id)
+    if body.get("action") not in ("pause", "resume", "stop"):
+        raise HTTPException(400, "Unknown action")
+    return {"ok": pipeline.control(app_id, body["action"])}
+
+
+@router.get("/applications/{app_id}/files/{kind}")
+def get_file(app_id: int, kind: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    path = Path((a.files or {}).get(kind, ""))
+    if not path.is_file():
+        raise HTTPException(404, f"No {kind} file for this application")
+    return {"filename": path.name, "mime": MIME[path.suffix.lstrip(".")],
+            "b64": base64.b64encode(path.read_bytes()).decode()}
+
+
+@router.post("/applications/{app_id}/autofill-match")
+def autofill_match(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [])
+    available = set((a.files or {}).keys())
+    result["values"] = {k: v for k, v in result["values"].items() if "file" not in v or v["file"] in available}
+    return result
+
+
+@router.post("/applications/{app_id}/autofill-result")
+def autofill_result(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    a = own_app(db, user, app_id)
+    # Multi-page forms report once per page; keep running totals.
+    a.autofill_total += int(body.get("total") or 0)
+    a.autofill_filled += int(body.get("filled") or 0)
+    if a.status == "generated":
+        a.status = "filled"
+    db.add(ApplicationEvent(application_id=a.id, type="autofill", detail=body))
+    db.commit()
+    return app_out(a)
