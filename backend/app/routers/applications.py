@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Application, ApplicationEvent, Job, User, now
 from ..security import current_user, get_settings
-from ..services import facts, llm, pipeline
+from ..services import llm, pipeline
 from ..services.autofill import match_fields
-from ..services.resume_utils import extract_json
+from ..services.resume_utils import clean, extract_json, problems
 from .core import own_profile
 
 router = APIRouter(prefix="/api")
@@ -47,9 +47,9 @@ def own_app(db: Session, user: User, app_id: int) -> Application:
 
 
 def _require_ready(db: Session, user: User, profile) -> None:
-    problems = facts.problems(profile)
-    if problems:
-        raise HTTPException(400, "This profile is not ready. " + " ".join(problems))
+    missing = problems(profile)
+    if missing:
+        raise HTTPException(400, "This profile is not ready. " + " ".join(missing))
     if not get_settings(db, user.id)["save_dir"]:
         raise HTTPException(400, "Choose a save folder in Settings first.")
 
@@ -137,7 +137,7 @@ def draft_request(app_id: int, user: User = Depends(current_user), db: Session =
     _require_ready(db, user, a.profile)
     files = llm.draft_files(a.profile)
     return {"files": files, "version": hashlib.sha1("".join(f.get("text") or f["b64"] for f in files).encode()).hexdigest(),
-            "message": pipeline.job_text(a.job) + "\n\nFollow deepseek-prompt.txt and use only the attached resume. Reply with the JSON object only.",
+            "message": "JOB DESCRIPTION:\n" + pipeline.job_text(a.job) + "\n\nFollow deepseek-prompt.txt, using the attached initial resume. Reply with the JSON object only.",
             "max_edits": int(get_settings(db, user.id)["deepseek_max_edits"] or 6)}
 
 
@@ -146,7 +146,7 @@ def save_draft(app_id: int, body: dict = Body(...), user: User = Depends(current
     """DeepSeek's reply, as `json` from the page or `text` pasted by hand."""
     a = own_app(db, user, app_id)
     draft = body.get("json") or extract_json(body.get("text") or "")
-    if not isinstance(draft, dict) or not facts.clean(draft)["experience"]:
+    if not isinstance(draft, dict) or not clean(draft)["experience"]:
         raise HTTPException(400, "That is not a resume draft in JSON.")
     a.draft_json = draft
     db.commit()
@@ -159,6 +159,8 @@ def generate(app_id: int, user: User = Depends(current_user), db: Session = Depe
     if a.status == "generating":
         raise HTTPException(409, "Generation already running")
     _require_ready(db, user, a.profile)
+    if not a.draft_json:
+        raise HTTPException(400, "Get the resume JSON from DeepSeek first.")
     a.status, a.stage, a.error = "generating", "queued", ""
     db.commit()
     pipeline.start_generation(a.id)

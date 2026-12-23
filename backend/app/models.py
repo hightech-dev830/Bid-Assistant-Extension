@@ -42,7 +42,9 @@ class Profile(Base):
     deepseek_prompt: Mapped[str] = mapped_column(Text, default="")
     # Instructions for the final resume and cover letter (Claude or OpenAI).
     claude_prompt: Mapped[str] = mapped_column(Text, default="")
-    # The initial resume as uploaded, and its plain text.
+    # Look of the generated resume and cover letter: an id from services/templates.py.
+    resume_template: Mapped[str | None] = mapped_column(String(40), default="classic", nullable=True)
+    # The initial resume as uploaded; it goes to DeepSeek as it is. base_resume_text is no longer used.
     base_resume_filename: Mapped[str] = mapped_column(String(255), default="")
     base_resume: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     base_resume_text: Mapped[str] = mapped_column(Text, default="")

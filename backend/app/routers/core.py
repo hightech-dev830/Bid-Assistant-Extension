@@ -1,7 +1,9 @@
 """Health, DB setup, auth, settings, profiles, answers, stats."""
 import base64
+import tempfile
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
@@ -11,7 +13,8 @@ from ..db import db_error, get_db, init_db, session_factory
 from ..models import Answer, Application, Profile, User
 from ..security import (SECRET_KEYS, current_user, get_settings, make_token,
                         put_settings, verify_password)
-from ..services import catalog, facts, llm
+from ..services import catalog, docgen, llm, templates
+from ..services.resume_utils import RESUME_TYPES, problems
 from ..services.text import norm
 
 router = APIRouter(prefix="/api")
@@ -70,7 +73,12 @@ def read_settings(user: User = Depends(current_user), db: Session = Depends(get_
 
 @router.put("/settings")
 def write_settings(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    put_settings(db, user.id, {k: v for k, v in body.items() if not (k in SECRET_KEYS and v == MASK)})
+    values = {k: v for k, v in body.items() if not (k in SECRET_KEYS and v == MASK)}
+    try:
+        llm.proxy_url({**get_settings(db, user.id), **values})
+    except llm.LLMError as exc:
+        raise HTTPException(400, str(exc))
+    put_settings(db, user.id, values)
     return read_settings(user, db)
 
 
@@ -83,12 +91,13 @@ def models(provider: str, user: User = Depends(current_user), db: Session = Depe
 
 
 # ---- profiles -------------------------------------------------------------
-PROFILE_FIELDS = ("name", "info", "deepseek_prompt", "claude_prompt")
+PROFILE_FIELDS = ("name", "info", "deepseek_prompt", "claude_prompt", "resume_template")
 
 
 def profile_out(p: Profile) -> dict:
     return {"id": p.id, "name": p.name, "info": p.info or {}, "deepseek_prompt": p.deepseek_prompt or "", "claude_prompt": p.claude_prompt,
-            "resume_name": p.base_resume_filename if p.base_resume else "", "problems": facts.problems(p)}
+            "resume_template": templates.get(p.resume_template)["id"],
+            "resume_name": p.base_resume_filename if p.base_resume else "", "problems": problems(p)}
 
 
 def own_profile(db: Session, user: User, profile_id: int) -> Profile:
@@ -114,21 +123,17 @@ def create_profile(body: dict = Body(...), user: User = Depends(current_user), d
 
 @router.post("/profiles/{profile_id}/base-resume")
 def upload_resume(profile_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Save the initial resume. The file goes to DeepSeek as it is; its text is kept to check the results against."""
+    """Save the initial resume. It is stored as uploaded and attached to the DeepSeek chat; it is not parsed."""
     p = own_profile(db, user, profile_id)
+    filename = str(body.get("filename") or "resume.docx")[:250]
     try:
         data = base64.b64decode(body.get("b64") or "", validate=True)
-        # text = facts.read_file(data)
-        text = "fact"
-    except (ValueError, facts.FactError) as exc:
-        raise HTTPException(400, str(exc))
-    last = db.query(Application).filter(Application.profile_id == p.id, Application.resume_name != "").order_by(Application.id.desc()).first()
-    employers = [j.get("company") for j in (last.resume_json or {}).get("experience") or []] if last else []
-    # missing = [c for c in employers if facts.squash(c) not in facts.squash(text)]
-    # if missing:
-        # raise HTTPException(409, f"Resumes already generated for this person list {', '.join(missing)}, which is not in this file.")
-    p.base_resume, p.base_resume_text = data, text
-    p.base_resume_filename = str(body.get("filename") or "resume.docx")[:250]
+    except ValueError:
+        raise HTTPException(400, "The file could not be read.")
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in RESUME_TYPES or not data.startswith(RESUME_TYPES[ext]):
+        raise HTTPException(400, "Upload the resume as a Word (.docx) or PDF file.")
+    p.base_resume, p.base_resume_text, p.base_resume_filename = data, "", filename
     db.commit()
     return profile_out(p)
 
@@ -136,6 +141,8 @@ def upload_resume(profile_id: int, body: dict = Body(...), user: User = Depends(
 @router.put("/profiles/{profile_id}")
 def update_profile(profile_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     p = own_profile(db, user, profile_id)
+    if "resume_template" in body and body["resume_template"] not in templates.TEMPLATES:
+        raise HTTPException(400, "Unknown resume template.")
     for key in PROFILE_FIELDS:
         if key in body:
             setattr(p, key, body[key])
@@ -152,6 +159,40 @@ def delete_profile(profile_id: int, user: User = Depends(current_user), db: Sess
     db.delete(p)
     db.commit()
     return {"ok": True}
+
+
+# ---- resume templates -------------------------------------------------------
+def _preview_resume(db: Session, profile: Profile) -> tuple[dict, dict]:
+    """The profile's latest generated resume, or the sample; the profile's details where they are filled in."""
+    last = db.query(Application).filter(Application.profile_id == profile.id, Application.resume_json.isnot(None)) \
+        .order_by(Application.id.desc()).first()
+    info = {**templates.SAMPLE_INFO, **{k: v for k, v in (profile.info or {}).items() if v}}
+    return (last.resume_json if last else templates.SAMPLE_RESUME), info
+
+
+@router.get("/templates")
+def list_templates(profile_id: int = 0, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    resume, info = templates.SAMPLE_RESUME, templates.SAMPLE_INFO
+    if profile_id:
+        resume, info = _preview_resume(db, own_profile(db, user, profile_id))
+    return {"templates": list(templates.TEMPLATES.values()), "default": templates.DEFAULT_ID, "resume": resume, "info": info}
+
+
+@router.post("/templates/preview")
+def preview_template(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The real resume file in this template: PDF when Word or LibreOffice can convert it, otherwise Word."""
+    if body.get("template") not in templates.TEMPLATES:
+        raise HTTPException(400, "Unknown resume template.")
+    resume, info = _preview_resume(db, own_profile(db, user, int(body.get("profile_id") or 0)))
+    with tempfile.TemporaryDirectory() as folder:
+        docx_path = Path(folder) / f"Preview_{body['template']}.docx"
+        docgen.build_resume_docx(resume, info, docx_path, body["template"])
+        try:
+            docgen.docx_to_pdf(docx_path, docx_path.with_suffix(".pdf"))
+            path, mime = docx_path.with_suffix(".pdf"), "application/pdf"
+        except Exception:
+            path, mime = docx_path, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return {"filename": path.name, "mime": mime, "b64": base64.b64encode(path.read_bytes()).decode()}
 
 
 # ---- answers --------------------------------------------------------------

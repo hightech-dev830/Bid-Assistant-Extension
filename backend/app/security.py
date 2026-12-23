@@ -12,7 +12,6 @@ from .models import Setting, User
 DEFAULT_SETTINGS = {
     "save_dir": "",
     "active_profile_id": None,
-    "use_deepseek": True,
     "deepseek_max_edits": 6,
     "claude_provider": "api",          # api | claude_code | openai
     "anthropic_api_key": "",
@@ -21,8 +20,13 @@ DEFAULT_SETTINGS = {
     "claude_code_model": "",
     "openai_api_key": "",
     "openai_model": "",
+    # Proxy for the Claude / OpenAI API calls and the Claude Code session (not for DeepSeek, which runs in the browser).
+    "proxy_enabled": False,
+    "proxy_url": "",                   # http://host:port or socks5://host:port
+    "proxy_username": "",
+    "proxy_password": "",
 }
-SECRET_KEYS = ("anthropic_api_key", "openai_api_key")
+SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "proxy_password")
 
 
 def verify_password(password: str, hashed: str) -> bool:

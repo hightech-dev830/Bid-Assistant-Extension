@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Answer, Profile
 from .catalog import PATTERNS, ui_type
-from .facts import is_current, years_of_experience
+from .resume_utils import is_current, years_of_experience
 from .text import norm
 
 MATCH_THRESHOLD = 0.8

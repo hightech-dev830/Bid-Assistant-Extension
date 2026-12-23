@@ -135,10 +135,11 @@ async function profilesPage() {
       <div class="sec"><div id="ready"></div>
         <h2>Personal info</h2><p class="sub">Used in the resume header and to autofill forms.</p><div class="g">${field('Profile name', input('id="pName"', p.name))}${infoFields(PERSONAL)}</div></div>
       <div class="sec"><h2>Links</h2><p class="sub">Leave blank anything you don't want filled in.</p><div class="g">${infoFields(LINKS)}</div></div>
-      <div class="sec"><h2>Initial resume</h2><p class="sub">Attached to the DeepSeek chat with your prompt. Every tailored resume is made from it.</p>
+      <div class="sec"><h2>Initial resume</h2><p class="sub">Attached as it is to the DeepSeek chat with your DeepSeek prompt.</p>
         <div class="drop"><em>${icon('read')}</em><div><b id="resumeName"></b><span class="sub">Word or PDF</span></div><button class="btn soft" id="upload">Upload resume</button><input type="file" id="resumeFile" accept=".docx,.pdf" hidden></div></div>
-      <div class="two"><div class="sec"><div class="sech"><div><h2>DeepSeek prompt</h2><p class="sub">Step 1: writes the first draft.</p></div><button class="btn line sm" id="resetChat" title="The next bid starts a new DeepSeek chat">Reset thread</button></div><textarea class="mono" id="pDeepseek" rows="12" aria-label="DeepSeek prompt">${esc(p.deepseek_prompt)}</textarea></div>
-        <div class="sec"><div class="sech"><div><h2>Claude prompt</h2><p class="sub">Step 2: writes the final resume and cover letter.</p></div></div><textarea class="mono" id="pClaude" rows="12" aria-label="Claude prompt">${esc(p.claude_prompt)}</textarea></div></div>
+      <div class="sec"><h2>Resume template</h2><p class="sub">The look of the generated resume and cover letter. Applies to new bids.</p><div class="tplcur" id="tplCur"></div></div>
+      <div class="two"><div class="sec"><div class="sech"><div><h2>DeepSeek prompt</h2><p class="sub">Step 1: sent to DeepSeek with your initial resume and the job description.</p></div><button class="btn line sm" id="resetChat" title="The next bid starts a new DeepSeek chat">Reset thread</button></div><textarea class="mono" id="pDeepseek" rows="12" aria-label="DeepSeek prompt">${esc(p.deepseek_prompt)}</textarea></div>
+        <div class="sec"><div class="sech"><div><h2>Claude prompt</h2><p class="sub">Step 2: the system prompt for the final resume and cover letter. Gets the DeepSeek JSON and the job description.</p></div></div><textarea class="mono" id="pClaude" rows="12" aria-label="Claude prompt">${esc(p.claude_prompt)}</textarea></div></div>
       <div class="acts"><button class="btn" id="save">Save profile</button><button class="btn danger" id="del">${icon('trash')}Delete profile</button></div></div></div>`;
 
   $$('.plist a').forEach((a) => { a.onclick = (e) => { e.preventDefault(); ui.profile = Number(a.dataset.id); route(); }; });
@@ -149,6 +150,7 @@ async function profilesPage() {
     $('#upload').textContent = x.resume_name ? 'Replace' : 'Upload resume';
   };
   status(p);
+  showTemplate(p);
   $('#save').onclick = guard(async () => {
     const saved = await api('PUT', `/api/profiles/${p.id}`, {
       name: $('#pName').value.trim() || p.name, info: { ...p.info, ...Object.fromEntries($$('[data-info]').map((el) => [el.dataset.info, el.value.trim()])) },
@@ -173,6 +175,78 @@ async function profilesPage() {
     toast('The next bid starts a new DeepSeek chat');
   });
   $('#del').onclick = guard(async () => { if (!confirm(`Delete ${p.name} and its answers?`)) return; await api('DELETE', `/api/profiles/${p.id}`); ui.profile = null; await route(); });
+}
+
+// ---- resume templates ---------------------------------------------------------
+const tplTags = (t, current) => `<span class="tags">${t.id === current ? '<span class="tag on">In use</span>' : ''}${t.ats ? '<span class="tag ok">ATS-friendly</span>' : '<span class="tag">Two columns</span>'}<span class="tag">${esc(t.font)}</span></span>`;
+
+async function showTemplate(p) {
+  const box = $('#tplCur');
+  try {
+    const data = await api('GET', `/api/templates?profile_id=${p.id}`);
+    if (!box.isConnected) return;
+    const t = data.templates.find((x) => x.id === p.resume_template) || data.templates[0];
+    box.innerHTML = `${resumeThumb(t, data.resume, data.info, 150)}<div><b>${esc(t.name)}</b><span class="sub">${esc(t.description)}</span>${tplTags(t)}
+      <button class="btn soft" id="pickTpl">Choose template</button></div>`;
+    $('#pickTpl').onclick = () => templateGallery(p, data);
+  } catch (e) { box.innerHTML = `<div class="msg r">${esc(e.message)}</div>`; }
+}
+
+// All templates in a grid; one opens large, with its exact PDF on request.
+function templateGallery(p, data) {
+  const list = data.templates, pdfs = {};
+  const m = openModal('', 'wide');
+  const choose = guard(async (t) => {
+    const saved = await api('PUT', `/api/profiles/${p.id}`, { resume_template: t.id });
+    p.resume_template = saved.resume_template;
+    m.close();
+    showTemplate(p);
+    toast(`${t.name} template selected`);
+  });
+  function grid() {
+    m.innerHTML = `<div class="dh"><div><h1>Choose a resume template</h1><p class="sub">${list.length} templates. The preview uses ${esc(p.name)}'s latest generated resume, or a sample until there is one. Click a template to see it large.</p></div><button class="btn line" data-close>Close</button></div>
+      <div class="tpl-grid">${list.map((t) => `<button class="tpl-card ${t.id === p.resume_template ? 'on' : ''}" data-id="${t.id}">${resumeThumb(t, data.resume, data.info, 198)}<b>${esc(t.name)}</b><small>${esc(t.description)}</small>${tplTags(t, p.resume_template)}</button>`).join('')}</div>`;
+    $$('.tpl-card', m).forEach((b) => { b.onclick = () => detail(list.findIndex((t) => t.id === b.dataset.id)); });
+  }
+  function detail(at) {
+    const t = list[at];
+    m.innerHTML = `<div class="dh"><div><h1>${esc(t.name)}</h1><p class="sub">Template ${at + 1} of ${list.length}. Arrow keys move between templates.</p></div><button class="btn line" data-close>Close</button></div>
+      <div class="tpl-detail"><div id="tplBig">${pdfs[t.id] ? `<iframe src="${pdfs[t.id]}" title="${esc(t.name)} PDF"></iframe>` : resumeThumb(t, data.resume, data.info, 560)}</div>
+        <div class="side"><p>${esc(t.description)}</p>${tplTags(t, p.resume_template)}
+          <p class="sub">${t.ats ? 'One column in reading order: safe for applicant tracking systems.' : 'Two columns look good to people, but some applicant tracking systems read them out of order.'}</p>
+          <button class="btn" id="tplUse" ${t.id === p.resume_template ? 'disabled' : ''}>${t.id === p.resume_template ? 'In use' : 'Use this template'}</button>
+          <button class="btn soft" id="tplPdf" ${pdfs[t.id] ? 'disabled' : ''}>${pdfs[t.id] ? 'Showing the exact PDF' : 'Exact PDF preview'}</button>
+          <div class="duo"><button class="btn line" id="tplPrev">Previous</button><button class="btn line" id="tplNext">Next</button></div>
+          <button class="btn line" id="tplAll">All templates</button></div></div>`;
+    $('#tplUse').onclick = () => choose(t);
+    $('#tplPrev').onclick = () => detail((at - 1 + list.length) % list.length);
+    $('#tplNext').onclick = () => detail((at + 1) % list.length);
+    $('#tplAll').onclick = grid;
+    // The real file, rendered by Word on the backend (takes several seconds).
+    $('#tplPdf').onclick = guard(async () => {
+      const b = $('#tplPdf');
+      b.disabled = true;
+      b.textContent = 'Rendering with Word...';
+      try {
+        const f = await api('POST', '/api/templates/preview', { template: t.id, profile_id: p.id });
+        const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], { type: f.mime }));
+        if (f.mime !== 'application/pdf') {
+          Object.assign(document.createElement('a'), { href: url, download: f.filename }).click();
+          throw new Error('PDF conversion is not available here, so the Word file was downloaded instead.');
+        }
+        pdfs[t.id] = url;
+        if (m.open && b.isConnected) detail(at);
+      } catch (e) {
+        if (b.isConnected) { b.disabled = false; b.textContent = 'Exact PDF preview'; }
+        throw e;
+      }
+    });
+  }
+  m.onkeydown = (e) => {
+    if (!$('#tplPrev', m) || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    $(e.key === 'ArrowLeft' ? '#tplPrev' : '#tplNext', m).click();
+  };
+  grid();
 }
 
 // ---- answers ----------------------------------------------------------------
@@ -251,9 +325,14 @@ async function settingsPage() {
   view.innerHTML = `<div class="head"><h1>Settings</h1></div><div class="panel">
     <div class="set"><div><h2>General</h2><p class="sub">Where resume packs are saved and which profile new bids use.</p></div><div class="g">${field('Save folder for resume packs', input('id="save_dir" placeholder="e.g. D:\\Bids"', s.save_dir), 6)}
       ${field('Active profile', `<select id="active">${options([['', 'None'], ...profiles.map((p) => [p.id, p.name])], s.active_profile_id)}</select>`, 6)}${field('Backend URL', input('id="apiBase"', session.apiBase), 12, 'Stored in this browser')}</div></div>
-    <div class="set"><div><h2>DeepSeek</h2><p class="sub">Writes the first draft in your own DeepSeek web chat. Stay logged in at chat.deepseek.com.</p></div><div class="g"><label class="tick s6"><input type="checkbox" class="sw" id="useDs" ${s.use_deepseek ? 'checked' : ''}>Use DeepSeek for the first draft</label>
+    <div class="set"><div><h2>DeepSeek</h2><p class="sub">Step 1: gets the DeepSeek prompt, your initial resume and the job description in your own DeepSeek web chat, and returns the resume as JSON. Stay logged in at chat.deepseek.com.</p></div><div class="g">
       ${field('Edits before a new chat', input('id="dsEdits" min="1" max="50"', s.deepseek_max_edits, 'number'), 6)}</div></div>
-    <div class="set"><div><h2>Final resume</h2><p class="sub">Turns the draft into the final resume and cover letter.</p></div><div class="g" id="ai"></div></div>
+    <div class="set"><div><h2>Final resume</h2><p class="sub">Step 2: the profile's Claude prompt is the system prompt; the DeepSeek resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="ai"></div></div>
+    <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the Claude API, OpenAI API and Claude Code calls through a proxy. DeepSeek runs in your browser and does not use it.</p></div><div class="g">
+      <label class="tick s12"><input type="checkbox" class="sw" id="proxyOn" ${s.proxy_enabled ? 'checked' : ''}>Use a proxy for AI API calls</label>
+      ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
+      ${field('Username', input('id="proxyUser" autocomplete="off" placeholder="Optional"', s.proxy_username), 6)}${field('Password', input('id="proxyPass" autocomplete="new-password" placeholder="Optional"', s.proxy_password, 'password'), 6)}
+      <div class="s12"><button class="btn soft" id="proxyTest">Save and test connection</button></div></div></div>
     <div class="acts"><button class="btn" id="save">Save settings</button></div></div>
     <div class="panel db"><div class="set"><div><h2>Database</h2><p class="sub">Changing this reconnects the backend. Data is not copied between databases.</p>${health.db_ok ? `<div class="ok">${icon('check')}Connected</div>` : ''}</div>
       <div class="g">${dbFields(health.db)}<div class="s12"><button class="btn soft" id="dbSave">Save and reconnect</button></div></div></div></div>`;
@@ -284,13 +363,25 @@ async function settingsPage() {
     loadModels();
   }
   drawAi();
+  const proxyValues = () => ({ proxy_enabled: $('#proxyOn').checked, proxy_url: $('#proxyUrl').value.trim(), proxy_username: $('#proxyUser').value.trim(), proxy_password: $('#proxyPass').value });
+  const syncProxy = () => { for (const id of ['#proxyUrl', '#proxyUser', '#proxyPass']) $(id).disabled = !$('#proxyOn').checked; };
+  $('#proxyOn').onchange = syncProxy;
+  syncProxy();
+  // The model list is fetched through the proxy, so loading it is the connection test.
+  $('#proxyTest').onclick = guard(async () => {
+    Object.assign(s, await api('PUT', '/api/settings', proxyValues()));
+    const models = await api('GET', `/api/models?provider=${provider}`);
+    toast(`${s.proxy_enabled ? 'Proxy works' : 'Proxy is off'}: ${PROVIDERS[provider][0]} answered with ${models.length} models`);
+    drawAi();
+  });
   $('#save').onclick = guard(async () => {
     if (provider === 'openai' && !$('#model').value) throw new Error('Choose an OpenAI model first.');
     session.apiBase = $('#apiBase').value.trim().replace(/\/+$/, '') || DEFAULT_API;
     await chrome.storage.local.set({ apiBase: session.apiBase });
-    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), active_profile_id: Number($('#active').value) || null, claude_provider: provider, use_deepseek: $('#useDs').checked, deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
+    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), active_profile_id: Number($('#active').value) || null, claude_provider: provider, ...proxyValues(), deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
       [PROVIDERS[provider][1]]: $('#model').value, ...(provider === 'api' ? { claude_effort: $('#effort').value } : {}) }));
     toast('Settings saved');
+    drawAi();
   });
   $('#dbSave').onclick = guard(async () => { if (!confirm('Reconnect the backend to this database? You will need to log in again.')) return; const r = await saveDb(); if (!r.db_ok) throw new Error(r.db_error); logout(); });
 }

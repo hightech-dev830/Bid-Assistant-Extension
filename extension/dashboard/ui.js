@@ -57,8 +57,9 @@ const field = (label, control, span = 4, hint = '') => `<label class="s${span}">
 const input = (attrs, value, type = 'text') => `<input type="${type}" ${attrs} value="${esc(value)}">`;
 const options = (list, current) => list.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(current ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('');
 
-function openModal(html) {
+function openModal(html, cls = '') {
   const m = $('#modal');
+  m.className = cls;
   m.innerHTML = html;
   m.showModal();
   m.onclick = (e) => { if (e.target === m || e.target.closest('[data-close]')) m.close(); };

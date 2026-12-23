@@ -8,7 +8,8 @@ import traceback
 from ..db import session_factory
 from ..models import Application, ApplicationEvent
 from ..security import get_settings
-from . import docgen, facts, llm
+from . import docgen, llm
+from .resume_utils import problems, squash
 
 
 class Stopped(Exception):
@@ -61,20 +62,24 @@ def _run(app_id: int, ctl: Control) -> None:
         app = db.get(Application, app_id)
         try:
             settings, profile = get_settings(db, app.user_id), app.profile
-            blockers = facts.problems(profile)
+            blockers = problems(profile)
             if blockers:
-                raise facts.FactError("The profile is not ready: " + " ".join(blockers))
+                raise llm.LLMError("The profile is not ready: " + " ".join(blockers))
+            if not app.draft_json:
+                raise llm.LLMError("There is no DeepSeek resume JSON for this application yet.")
             ctl.checkpoint()
             app.stage = "writing"
             db.commit()
-            resume, cover, notes = llm.tailor(profile, job_text(app.job), settings, ctl.checkpoint, app.draft_json)
+            resume, cover = llm.tailor(profile, job_text(app.job), app.draft_json, settings, ctl.checkpoint)
             ctl.checkpoint()
-            if any(facts.squash(j["company"]) == facts.squash(app.job.company) for j in resume["experience"]):
-                notes = [f"{app.job.company} is also an employer in this resume", *notes]
+            notes = []
+            if any(squash(j["company"]) == squash(app.job.company) for j in resume["experience"]):
+                notes.append(f"{app.job.company} is also an employer in this resume")
             app.resume_json, app.cover_letter, app.review_notes, app.stage = resume, cover, notes, "documents"
             db.commit()
             pack = docgen.build_pack(save_dir=settings.get("save_dir") or "", profile_name=profile.name, info=profile.info or {},
-                                     job=job_dict(app.job), resume=resume, cover_letter=cover)
+                                     job=job_dict(app.job), resume=resume, cover_letter=cover,
+                                     template=profile.resume_template)
             ctl.checkpoint()
             app.output_dir, app.resume_name, app.files = pack["output_dir"], pack["resume_name"], pack["files"]
             app.status, app.stage, app.error = "generated", "done", "; ".join(pack["warnings"])
@@ -84,7 +89,7 @@ def _run(app_id: int, ctl: Control) -> None:
             app.status, app.error = "stopped", ""
             db.add(ApplicationEvent(application_id=app.id, type="stopped", detail={"stage": app.stage}))
         except Exception as exc:
-            if not isinstance(exc, (facts.FactError, llm.LLMError)):
+            if not isinstance(exc, llm.LLMError):
                 traceback.print_exc()
             db.rollback()
             app.status, app.error = "error", str(exc)[:1000]

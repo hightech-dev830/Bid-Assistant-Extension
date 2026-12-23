@@ -295,12 +295,10 @@
       await api('DELETE', `/api/applications/${id}`);
       await confirmOnce('again ' + job.url + profileId, `This profile already has an application for this job (${started.duplicate.created_at.slice(0, 10)}).`);
     }
-    if (settings.use_deepseek) {
-      try { await draft(id, profileId); } catch (e) {
-        if (e instanceof Stopped) await api('PUT', `/api/applications/${id}`, { status: 'stopped' }).catch(() => {});
-        else pending = { id, profileId, auto: mode === 'auto' };
-        throw e;
-      }
+    try { await draft(id, profileId); } catch (e) {
+      if (e instanceof Stopped) await api('PUT', `/api/applications/${id}`, { status: 'stopped' }).catch(() => {});
+      else pending = { id, profileId, auto: mode === 'auto' };
+      throw e;
     }
     await finish(id, profileId);
   }
@@ -424,12 +422,11 @@
       $('idle').hidden = false; $('running').hidden = true; $('dot').hidden = true; $('profile').disabled = false; $('paste').hidden = !pending;
     }
   }
-  const plan = (name) => { PLAN.now = PLAN[name].filter((s) => s !== 'draft' || settings.use_deepseek); return 'now'; };
   // Starting over replaces a run that was waiting for a pasted draft.
   const fresh = async () => { showJob(); if (pending) { await api('DELETE', `/api/applications/${pending.id}`).catch(() => {}); pending = null; } };
-  $('gen').onclick = () => run(plan('gen'), async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
+  $('gen').onclick = () => run('gen', async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
   $('fill').onclick = () => run('fill', autofill);
-  $('auto').onclick = () => run(plan('auto'), async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
+  $('auto').onclick = () => run('auto', async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
   $('pasteGo').onclick = () => {
     const { id, profileId, auto } = pending;
     run(auto ? 'pasteAuto' : 'pasteGen', async () => {
