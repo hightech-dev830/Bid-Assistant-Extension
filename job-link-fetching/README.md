@@ -7,6 +7,12 @@ again after the interval set under **Settings → Job fetching** on the dashboar
 ## Rules
 
 - Only jobs whose **title** contains a word from `keywords.txt` are kept.
+- Only **US jobs** are kept (`parsing.is_us_location`): the location names the US, a US state,
+  a US city or a state code ("Remote - US", "Austin, TX"), or names no place at all ("Remote",
+  "Anywhere"). A location that names only another country, region or a town not known to be in
+  the US is skipped, and saved jobs like that are deleted on the next run (not those with a bid).
+  `--any-country` turns this off for a run.
+- A job removed on the web dashboard (bin button) is never saved again (table `job_link_removed`).
 - Remote, hybrid and onsite jobs are all kept; `work_mode` says which.
 - At most **5 jobs per company** (Settings → *Jobs kept per company*), the newest first.
   When a company posts a newer matching job, the oldest saved one is replaced.
@@ -33,9 +39,19 @@ again after the interval set under **Settings → Job fetching** on the dashboar
 | `workingnomads` | job board | Working Nomads feed |
 
 Remotive, Himalayas, Arbeitnow, We Work Remotely and SmartRecruiters block some networks
-(HTTP 403 or a refused connection). Turn on **Settings → Job fetching → Use the proxy above
-for job sites that block this network** to read them through the proxy set on that page.
-Only the sites that block direct access go through the proxy.
+(HTTP 403 or a refused connection). Job fetching has its own proxy, apart from the AI proxy:
+**Settings → Job fetching → Proxy for job fetching** (`host:port`,
+`http://user:pass@host:port` or `socks5://host:port`), used
+
+- **for all job sites**: every request goes through the proxy. A site the proxy cannot reach
+  is read directly for the rest of the run, and if the proxy does not answer at all, the
+  whole run goes direct;
+- **only for sites that block this network**: requests go direct, and a site that answers
+  403 or refuses the connection is read through the proxy for the rest of the run;
+- **off**.
+
+For one run, `--proxy host:port` (or `--proxy off`) with `--proxy-mode all|blocked` overrides
+the setting.
 
 The job boards ask to be credited: link back to the job's page on the board (`source_url`)
 wherever you show their jobs.

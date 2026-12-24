@@ -55,15 +55,23 @@ RATES = {"greenhouse.io": 8, "lever.co": 5, "ashbyhq.com": 5, "workable.com": 1,
 
 
 class Http:
-    """GET with retries and per-site rate limits. With a proxy, a site that blocks direct
-    access (403, refused or dropped connection) is tried again through the proxy, and the
-    rest of the run goes to that site through the proxy."""
+    """GET with retries and per-site rate limits, optionally through a proxy.
 
-    def __init__(self, proxy: str | None = None):
+    mode "all": every site is read through the proxy; a site the proxy cannot reach (refused,
+    dropped, HTTP 403) is read directly for the rest of the run, and when the proxy itself does
+    not answer at all, every site is read directly.
+    mode "blocked": sites are read directly; a site that blocks direct access is read through
+    the proxy for the rest of the run."""
+
+    CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError, httpx.RemoteProtocolError, httpx.ReadError)
+
+    def __init__(self, proxy: str | None = None, mode: str = "blocked"):
         options = dict(timeout=httpx.Timeout(60, connect=15), follow_redirects=True, headers={"User-Agent": UA, "Accept": "application/json, application/rss+xml, */*"})
         self.direct = httpx.Client(**options)
         self.proxied = httpx.Client(proxy=proxy, **options) if proxy else None
-        self.via_proxy: set[str] = set()
+        self.proxy_first = bool(self.proxied) and mode == "all"
+        self.switched: set[str] = set()  # sites read the other way (direct instead of proxy, or the reverse)
+        self.proxy_answered, self.proxy_failures, self.proxy_dead = False, 0, False
         self.limits: dict[str, RateLimit] = {}
         self.lock = threading.Lock()
 
@@ -81,25 +89,42 @@ class Http:
                 self.limits[site] = RateLimit(RATES.get(site, 2))
             return self.limits[site]
 
-    def _use_proxy(self, site: str, why: str) -> bool:
-        if not self.proxied or site in self.via_proxy:
-            return False
-        self.via_proxy.add(site)
-        log.info("    %s blocks direct access (%s): using the proxy for it", site, why)
+    def _client(self, site: str) -> httpx.Client:
+        if not self.proxied or self.proxy_dead:
+            return self.direct
+        return self.proxied if self.proxy_first != (site in self.switched) else self.direct
+
+    def _switch(self, site: str, client: httpx.Client, why: str) -> bool:
+        """Read the site the other way from now on; False when it already was."""
+        with self.lock:
+            if not self.proxied or self.proxy_dead or site in self.switched:
+                return False
+            if client is self.proxied and not self.proxy_answered:
+                self.proxy_failures += 1
+                if self.proxy_failures >= 5:  # five sites and not one answer: the proxy is down
+                    self.proxy_dead = True
+                    log.warning("    the proxy does not answer (%s): reading every site directly this run", why)
+                    return True
+            self.switched.add(site)
+        if client is self.proxied:
+            log.info("    %s cannot be read through the proxy (%s): reading it directly", site, why)
+        else:
+            log.info("    %s blocks direct access (%s): reading it through the proxy", site, why)
         return True
 
     def get(self, url: str) -> httpx.Response | None:
         """The response, or None on 404."""
         site, error = self._site(url), "unknown error"
-        for attempt in range(5):
+        for attempt in range(6):
             self._limit(site).wait()
-            client = self.proxied if site in self.via_proxy else self.direct
+            client = self._client(site)
             try:
                 r = client.get(url)
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError) as exc:
-                if client is self.direct and self._use_proxy(site, type(exc).__name__):
+            except self.CONNECT_ERRORS as exc:
+                why = f"{type(exc).__name__}: {exc}"[:200]
+                if self._switch(site, client, type(exc).__name__):
                     continue
-                error = f"{type(exc).__name__}: {exc}"[:200]
+                error = why
                 if attempt >= 1:  # refused or unreachable twice: the site blocks this network, more tries will not help
                     break
                 time.sleep(2)
@@ -108,12 +133,14 @@ class Http:
                 error = f"{type(exc).__name__}: {exc}"[:200]
                 time.sleep(2 * (attempt + 1))
                 continue
+            if client is self.proxied:
+                self.proxy_answered = True
             if r.status_code == 404:
                 return None
             if r.status_code == 403:
-                if client is self.direct and self._use_proxy(site, "HTTP 403"):
+                if self._switch(site, client, "HTTP 403"):
                     continue
-                hint = "" if self.proxied else "; turn on 'Use the proxy for job fetching' in Settings"
+                hint = "" if self.proxied else "; set a proxy in Settings -> Job fetching"
                 raise RuntimeError(f"HTTP 403, the site blocks this network{hint}")
             if r.status_code == 429:
                 try:

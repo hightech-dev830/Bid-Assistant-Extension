@@ -8,7 +8,7 @@ import traceback
 from ..db import session_factory
 from ..models import Application, ApplicationEvent
 from ..security import get_settings
-from . import docgen, llm
+from . import docgen, llm, templates
 from .resume_utils import problems, squash
 
 
@@ -66,7 +66,14 @@ def _run(app_id: int, ctl: Control) -> None:
             if blockers:
                 raise llm.LLMError("The profile is not ready: " + " ".join(blockers))
             if not app.draft_json:
-                raise llm.LLMError("There is no DeepSeek resume JSON for this application yet.")
+                if llm.drafts_in_browser(settings):
+                    raise llm.LLMError("There is no DeepSeek resume JSON for this application yet.")
+                # Step 1 through an API: the first resume JSON is kept even when step 2 fails.
+                ctl.checkpoint()
+                app.stage = "drafting"
+                db.commit()
+                app.draft_json = llm.draft(profile, job_text(app.job), settings, ctl.checkpoint)
+                db.commit()
             ctl.checkpoint()
             app.stage = "writing"
             db.commit()
@@ -77,13 +84,18 @@ def _run(app_id: int, ctl: Control) -> None:
                 notes.append(f"{app.job.company} is also an employer in this resume")
             app.resume_json, app.cover_letter, app.review_notes, app.stage = resume, cover, notes, "documents"
             db.commit()
+            previous = db.query(Application.resume_template).filter(
+                Application.profile_id == profile.id, Application.id != app.id, Application.resume_template.isnot(None)
+            ).order_by(Application.id.desc()).limit(1).scalar()
+            template = templates.pick(profile.resume_template_mode, profile.resume_template, previous)
             pack = docgen.build_pack(save_dir=settings.get("save_dir") or "", profile_name=profile.name, info=profile.info or {},
                                      job=job_dict(app.job), resume=resume, cover_letter=cover,
-                                     template=profile.resume_template, folder=app.output_dir or None)
+                                     template=template, folder=app.output_dir or None)
             ctl.checkpoint()
             app.output_dir, app.resume_name, app.files = pack["output_dir"], pack["resume_name"], pack["files"]
+            app.resume_template = template
             app.status, app.stage, app.error = "generated", "done", "; ".join(pack["warnings"])
-            db.add(ApplicationEvent(application_id=app.id, type="generated", detail={"warnings": pack["warnings"]}))
+            db.add(ApplicationEvent(application_id=app.id, type="generated", detail={"warnings": pack["warnings"], "template": template}))
         except Stopped:
             db.rollback()
             app.status, app.error = "stopped", ""

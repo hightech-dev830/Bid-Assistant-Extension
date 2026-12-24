@@ -12,27 +12,37 @@ from .models import Setting, User
 DEFAULT_SETTINGS = {
     "save_dir": "",
     "active_profile_id": None,          # legacy: the extension keeps the active profile per browser now
+    # Step 1, the first resume JSON: deepseek_web (the DeepSeek web chat, driven by the extension) or an API run by
+    # the backend: deepseek | api (Claude) | claude_code | openai. draft_model is its model ("" = the provider's default).
+    "draft_provider": "deepseek_web",
+    "draft_model": "",
     "deepseek_max_edits": 6,
-    "claude_provider": "api",          # api | claude_code | openai
+    # Step 2, the final resume and cover letter. Each provider keeps its own model setting.
+    "claude_provider": "api",          # api | claude_code | openai | deepseek
     "anthropic_api_key": "",
     "claude_model": "claude-opus-5-6",
     "claude_effort": "medium",
     "claude_code_model": "",
     "openai_api_key": "",
     "openai_model": "",
-    # Proxy for the Claude / OpenAI API calls and the Claude Code session (not for DeepSeek, which runs in the browser).
+    "deepseek_api_key": "",
+    "deepseek_model": "deepseek-chat",
+    # Proxy for the API calls and the Claude Code session (not for the DeepSeek web chat, which runs in the browser).
     "proxy_enabled": False,
     "proxy_url": "",                   # http://host:port or socks5://host:port
     "proxy_username": "",
     "proxy_password": "",
     # job-link-fetching/job_fetcher.py: minutes between runs, newest matching jobs kept per
-    # company (older ones are replaced), and whether sites that block this network are read
-    # through the proxy above.
+    # company (older ones are replaced), and its own proxy (not the AI proxy above):
+    # host:port, http://[user:pass@]host:port or socks5://host:port.
+    # Mode all: every job site through the proxy (a site the proxy cannot reach goes direct);
+    # blocked: only sites that block this network; off: no proxy.
     "job_fetch_minutes": 60,
     "job_fetch_per_company": 5,
-    "job_fetch_use_proxy": False,
+    "job_fetch_proxy_url": "",
+    "job_fetch_proxy_mode": "all",
 }
-SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "proxy_password")
+SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "deepseek_api_key", "proxy_password")
 
 
 def verify_password(password: str, hashed: str) -> bool:

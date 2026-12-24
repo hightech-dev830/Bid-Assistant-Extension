@@ -28,7 +28,7 @@ def app_out(a: Application, full: bool = False) -> dict:
     out = {
         "id": a.id, "status": a.status, "paused": pipeline.is_paused(a.id), "stage": a.stage, "error": a.error, "mode": a.mode,
         "profile_id": a.profile_id, "profile_name": a.profile.name if a.profile else "",
-        "resume_name": a.resume_name, "output_dir": a.output_dir,
+        "resume_name": a.resume_name, "output_dir": a.output_dir, "resume_template": a.resume_template,
         "autofill_total": a.autofill_total, "autofill_filled": a.autofill_filled, "notes": a.notes,
         "created_at": a.created_at.isoformat(), "applied_at": a.applied_at.isoformat() if a.applied_at else None,
         "job": {"id": j.id, "url": j.url, "title": j.title, "company": j.company, "location": j.location,
@@ -192,7 +192,7 @@ def generate(app_id: int, user: User = Depends(current_user), db: Session = Depe
     if a.status == "generating":
         raise HTTPException(409, "Generation already running")
     _require_ready(db, user, a.profile)
-    if not a.draft_json:
+    if not a.draft_json and llm.drafts_in_browser(get_settings(db, user.id)):
         raise HTTPException(400, "Get the resume JSON from DeepSeek first.")
     a.status, a.stage, a.error = "generating", "queued", ""
     db.commit()

@@ -248,6 +248,113 @@ def salary_from_text(text: str) -> dict:
     return dict(NO_SALARY)
 
 
+# ---- country ----------------------------------------------------------------
+# Only US jobs are kept. In order:
+#  1. the location names the US or a US state ("Remote - US", "Austin, Texas") -> US, even when it
+#     names other countries too ("United States, Canada, UK");
+#  2. it names another country, region or Canadian province ("Remote - Canada", "EMEA") -> not US;
+#  3. it names a US city or a state code ("San Francisco", "Lehi, UT") -> US;
+#  4. it names no place at all ("Remote", "Anywhere", "Worldwide", empty) -> US, as US people can apply;
+#  5. any other place ("Bochum", "Hertfordshire") -> not US: foreign towns are too many to list, so
+#     a US town that is not in the list below and has no state is skipped too.
+_US_STATES = ("alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|hawaii|idaho|illinois|indiana"
+              "|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana"
+              "|nebraska|nevada|new hampshire|new jersey|new mexico|new york|north carolina|north dakota|ohio|oklahoma|oregon"
+              "|pennsylvania|rhode island|south carolina|south dakota|tennessee|texas|utah|vermont|virginia|washington"
+              "|west virginia|wisconsin|wyoming|district of columbia|puerto rico|guam")  # not Georgia: also a country
+US_PLACE = re.compile(
+    r"united states|\busa\b|\bu\.s\.(a\.)?|\bunited-states\b|continental u|north america|\bnamer\b|\bamer\b|\bamericas\b"
+    rf"|\b({_US_STATES})\b", re.I)
+US_WORD = re.compile(r"(?<![A-Za-z])(US|SF|NYC|DFW|DMV|PNW|EST|PST|CST|MST|EDT|PDT)(?![A-Za-z])")  # capitals only: not "us"
+FOREIGN_PLACE = re.compile(
+    r"\b(canada|canadian|mexico|m[eé]xico|brazil|brasil|argentina|chile|colombia|peru|uruguay|paraguay|bolivia|ecuador"
+    r"|venezuela|costa rica|panama|guatemala|honduras|nicaragua|el salvador|dominican|jamaica|cuba|guyana|caribbean|latam"
+    r"|latin america|south america|central america|united kingdom|uk|england|scotland|wales|ireland|great britain|gb|britain"
+    r"|europe|european|emea|eu|eea|dach|nordics?|benelux|germany|deutschland|france|spain|espa[nñ]a|portugal|italy|italia"
+    r"|netherlands|nederland|holland|belgium|belgi[eë]|luxembourg|switzerland|schweiz|suisse|austria|[oö]sterreich|denmark"
+    r"|sweden|norway|finland|iceland|poland|polska|czech|czechia|slovakia|hungary|romania|bulgaria|greece|croatia|serbia"
+    r"|slovenia|bosnia|albania|montenegro|macedonia|kosovo|estonia|latvia|lithuania|ukraine|belarus|russia|moldova|turkey"
+    r"|t[uü]rkiye|cyprus|malta|gibraltar|israel|palestine|jordan|lebanon|syria|syrian|iraq|iran|egypt|morocco|algeria"
+    r"|tunisia|libya|nigeria|kenya|ghana|south africa|botswana|ethiopia|rwanda|uganda|tanzania|zambia|zimbabwe|senegal"
+    r"|congo|cameroon|madagascar|mauritius|africa|middle east|mena|gcc|saudi|ksa|uae|emirates|qatar|bahrain|kuwait|oman"
+    r"|yemen|pakistan|india|bangladesh|sri lanka|nepal|bhutan|asia|apac|apj|china|hong kong|macau|macao|taiwan|japan"
+    r"|korea|mongolia|singapore|malaysia|indonesia|thailand|vietnam|viet nam|cambodia|philippines|australia|aus|new zealand"
+    r"|oceania|anz|armenia|azerbaijan|kazakhstan|uzbekistan"
+    # provinces of Canada (cities named Ontario or London are in the US too, but rarely in job posts)
+    r"|ontario|quebec|qu[eé]bec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland"
+    # remote in other languages; time zones of other continents
+    r"|homeoffice|remoto|t[eé]l[eé]travail|[aà] distance|op afstand|thuiswerk|teletrabajo|cet|cest|eet|bst|aest|ist|gmt)\b",
+    re.I)
+CA_PROVINCE = re.compile(r"(?:,|\(|\s)\s*(ON|BC|AB|QC|Qc|MB|SK|NS|NB|NL|PE|PEI)\b")
+NON_LATIN = re.compile(r"[\u0400-\u04ff\u0590-\u06ff\u0e00-\u0e7f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+_US_CITIES = (
+    # big cities
+    "new york|brooklyn|manhattan|queens|bronx|long island|los angeles|chicago|houston|phoenix|philadelphia|san antonio"
+    "|san diego|dallas|san jose|austin|jacksonville|fort worth|ft\\.? worth|columbus|charlotte|indianapolis|san francisco"
+    "|seattle|denver|nashville|oklahoma city|el paso|boston|portland|las vegas|detroit|memphis|louisville|baltimore"
+    "|milwaukee|albuquerque|tucson|fresno|sacramento|mesa|kansas city|atlanta|omaha|colorado springs|raleigh|long beach"
+    "|virginia beach|miami|oakland|minneapolis|tulsa|tampa|arlington|new orleans|wichita|bakersfield|anaheim|honolulu"
+    "|santa ana|riverside|corpus christi|lexington|henderson|stockton|st\\.? paul|saint paul|cincinnati|st\\.? louis"
+    "|saint louis|pittsburgh|cleveland|greensboro|anchorage|plano|orlando|irvine|newark|chula vista|fort wayne|laredo|jersey city"
+    "|chandler|madison|lubbock|scottsdale|reno|buffalo|gilbert|glendale|winston-salem|chesapeake|norfolk|fremont|garland"
+    "|irving|hialeah|boise|spokane|baton rouge|tacoma|san bernardino|modesto|des moines|santa clarita|fayetteville"
+    "|oxnard|rochester|grand rapids|huntsville|salt lake|frisco|yonkers|amarillo|huntington beach|mckinney|montgomery"
+    "|akron|little rock|tempe|overland park|grand prairie|tallahassee|cape coral|knoxville|shreveport|worcester"
+    "|sioux falls|chattanooga|fort lauderdale|ft\\.? lauderdale|providence|newport news|rancho cucamonga|santa rosa"
+    "|peoria|oceanside|elk grove|pembroke pines|eugene|garden grove|cary|fort collins|corona|springfield|hayward"
+    "|clarksville|lakewood|salinas|palmdale|pasadena|naperville|bellevue|joliet|murfreesboro|rockford|savannah"
+    "|bridgeport|torrance|mcallen|syracuse|denton|roseville|thornton|olathe|dayton|carrollton|waco|fullerton"
+    "|charleston|west valley|gainesville|coral springs|cedar rapids|round rock|sterling heights|new haven|stamford"
+    "|thousand oaks|lafayette|simi valley|topeka|fargo|wilmington|pearland|hartford|allentown|richardson|ann arbor"
+    "|sugar land|lansing|evansville|college station|clearwater|provo|orem|murrieta|carlsbad|temecula|costa mesa"
+    "|lakeland|west palm beach|palm beach|everett|centennial|billings|sandy springs|hillsboro|ventura|boulder"
+    "|green bay|burbank|south bend|renton|tuscaloosa|kenosha|boca raton|coral gables|jackson|baton rouge|mobile"
+    "|birmingham, al|cambridge, ma|richmond, va|durham, nc|columbia, (md|sc|mo)|portland, (or|me)|athens, ga"
+    "|washington,? d\\.?c|d\\.c\\."
+    # tech hubs and suburbs
+    "|bay area|silicon valley|sf bay|palo alto|mountain view|menlo park|sunnyvale|santa clara|cupertino|redwood city"
+    "|redwood shores|san mateo|foster city|south san francisco|san carlos|burlingame|emeryville|alameda|walnut creek"
+    "|pleasanton|san ramon|milpitas|los gatos|campbell|berkeley|san bruno|brisbane, ca|santa monica|el segundo"
+    "|culver city|playa vista|marina del rey|hawthorne|redlands|santa barbara|san luis obispo|redmond|kirkland|bothell"
+    "|issaquah|lehi|draper|herndon|reston|mclean|chantilly|tysons|ashburn|bethesda|rockville|gaithersburg|silver spring"
+    "|annapolis|fort meade|ft\\.? meade|waltham|somerville|woburn|burlington, ma|hoboken|princeton|greenwich, ct"
+    "|white plains|alpharetta|marietta|research triangle|chapel hill|morrisville|broomfield|englewood|scottsdale"
+    "|east coast|west coast|midwest|(eastern|pacific|central|mountain) ?time ?(zone)?|nationwide")
+US_CITY = re.compile(rf"\b({_US_CITIES})\b", re.I)
+_US_CODES = ("AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR"
+             "|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC|PR")
+# "Austin, TX", "(Lehi, UT)", "Atlanta GA", "TXDFW"; capitals only
+US_CODE = re.compile(rf"(?:(?:^|,|\(|\s|-)\s*({_US_CODES})(?=\s*(?:$|[,;()|/•-]|\d|(?:or|and|office|area|metro|hq|remote|hybrid)\b))|^({_US_CODES})(?=[A-Z]{{3}}\b))")
+# Words that say how or where in general, not which place.
+GENERAL_PLACE_WORDS = re.compile(
+    r"\b(fully|100%|remote(ly)?|remote[- ]first|remote[- ]friendly|work from home|wfh|home[- ]?based|distributed|anywhere|world ?wide"
+    r"|global(ly)?|international|world|everywhere|earth|hybrid|flexible|on[- ]?site|in[- ]?office|office|hq|headquarters|tbd|tba|n/?a|various"
+    r"|multiple|all|any|locations?|other|eligible|position|job|role|opportunity|or|and|in|of|the|based|blank)\b", re.I)
+# State codes that are also country codes ("Remote - DE" is Germany, "Bengaluru, KA, IN" India) count
+# only after a town that is not one of these foreign cities ("Dublin, CA").
+CODE_CLASH = {"AL", "AR", "CA", "CO", "DE", "GA", "ID", "IL", "IN", "MA", "ME", "MT", "NE", "PA", "SC"}
+FOREIGN_CITY = re.compile(r"\b(bangalore|bengaluru|hyderabad|pune|mumbai|chennai|delhi|gurgaon|gurugram|noida|toronto|vancouver"
+                          r"|montreal|berlin|munich|hamburg|bogot[aá]|medell[ií]n|buenos aires|london|paris|madrid)\b", re.I)
+
+
+def is_us_location(location: str) -> bool:
+    """True for a US job, or one that names no place. See the rules above."""
+    text = fix_mojibake(location or "").strip()
+    if US_PLACE.search(text) or US_WORD.search(text):
+        return True
+    if FOREIGN_PLACE.search(text) or CA_PROVINCE.search(text) or NON_LATIN.search(text):
+        return False
+    if US_CITY.search(text):
+        return True
+    letters = re.compile(r"[^\W\d_]")
+    codes = {m.group(1) or m.group(2) for m in US_CODE.finditer(text)}
+    if codes - CODE_CLASH:
+        return True
+    if codes and not FOREIGN_CITY.search(text) and letters.search(GENERAL_PLACE_WORDS.sub(" ", US_CODE.sub(" ", text))):
+        return True
+    return not letters.search(GENERAL_PLACE_WORDS.sub(" ", text))  # nothing left but punctuation: no place named
+
+
 # ---- keywords ---------------------------------------------------------------
 def _keyword_regex(word: str) -> str:
     """Spaces and slashes are loose ("ML Ops" also finds "MLOps", "CI/CD" also "CI-CD").

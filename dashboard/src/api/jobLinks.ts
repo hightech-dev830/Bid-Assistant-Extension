@@ -10,6 +10,8 @@ export const jobLinksApi = {
   updateBid: (id: number, change: { status?: BidStatus; notes?: string }) =>
     api<JobLink>('PUT', `/api/job-links/${id}/bid`, { body: change }),
   bulkBid: (ids: number[], status: BidStatus) => api<{ updated: number }>('POST', '/api/job-links/bulk-bid', { body: { ids, status } }),
+  /** Removes jobs for good: the fetcher does not save them again. */
+  remove: (ids: number[]) => api<{ removed: number }>('POST', '/api/job-links/bulk-remove', { body: { ids } }),
 };
 
 export const authApi = {

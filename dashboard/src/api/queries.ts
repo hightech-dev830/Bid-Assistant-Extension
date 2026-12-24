@@ -48,6 +48,32 @@ export function useUpdateBid() {
   });
 }
 
+/** Removes jobs at once from every cached list, then refreshes lists, stats and filters. */
+export function useRemoveJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: number[]) => jobLinksApi.remove(ids),
+    onMutate: async (ids) => {
+      await qc.cancelQueries({ queryKey: ['job-links', 'list'] });
+      const before = qc.getQueriesData<Page<JobLink>>({ queryKey: ['job-links', 'list'] });
+      const gone = new Set(ids);
+      qc.setQueriesData<Page<JobLink>>({ queryKey: ['job-links', 'list'] }, (page) => {
+        if (!page) return page;
+        const items = page.items.filter((item) => !gone.has(item.id));
+        return { ...page, items, total: Math.max(0, page.total - (page.items.length - items.length)) };
+      });
+      return { before };
+    },
+    onError: (_error, _ids, context) => context?.before.forEach(([key, data]) => qc.setQueryData(key, data)),
+    onSettled: (_data, _error, ids) => {
+      ids.forEach((id) => qc.removeQueries({ queryKey: keys.detail(id) }));
+      qc.invalidateQueries({ queryKey: ['job-links', 'list'] });
+      qc.invalidateQueries({ queryKey: keys.stats });
+      qc.invalidateQueries({ queryKey: keys.meta });
+    },
+  });
+}
+
 export function useBulkBid() {
   const qc = useQueryClient();
   return useMutation({

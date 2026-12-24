@@ -43,7 +43,9 @@ class Profile(Base):
     # Instructions for the final resume and cover letter (Claude or OpenAI).
     claude_prompt: Mapped[str] = mapped_column(Text, default="")
     # Look of the generated resume and cover letter: an id from services/templates.py.
-    resume_template: Mapped[str | None] = mapped_column(String(40), default="classic", nullable=True)
+    resume_template: Mapped[str | None] = mapped_column(String(40), default="modern", nullable=True)
+    # manual: always resume_template; random: a random template for each resume pack (NULL means manual).
+    resume_template_mode: Mapped[str | None] = mapped_column(String(10), default="manual", nullable=True)
     # The initial resume as uploaded; it goes to DeepSeek as it is. base_resume_text is no longer used.
     base_resume_filename: Mapped[str] = mapped_column(String(255), default="")
     base_resume: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
@@ -84,6 +86,7 @@ class Application(Base):
     output_dir: Mapped[str] = mapped_column(Text, default="")
     resume_name: Mapped[str] = mapped_column(String(255), default="")
     files: Mapped[dict] = mapped_column(JSON, default=dict)  # kind -> absolute path
+    resume_template: Mapped[str | None] = mapped_column(String(40), nullable=True)  # the template its files use
     autofill_total: Mapped[int] = mapped_column(Integer, default=0)
     autofill_filled: Mapped[int] = mapped_column(Integer, default=0)
     notes: Mapped[str] = mapped_column(Text, default="")
@@ -143,3 +146,19 @@ class JobLinkBid(Base):
     status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class RemovedJobLink(Base):
+    """A fetched job removed on the web dashboard. Its fetched_jobs row is deleted, and the fetcher
+    skips the job from then on, so it does not come back on the next run."""
+    __tablename__ = "job_link_removed"
+    __table_args__ = (UniqueConstraint("source", "job_id", name="uq_job_link_removed_source_job"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(40), index=True)  # fetched_jobs.source
+    job_id: Mapped[str] = mapped_column(String(200))             # fetched_jobs.job_id
+    board: Mapped[str] = mapped_column(String(120), default="")
+    company: Mapped[str] = mapped_column(String(300), default="")
+    title: Mapped[str] = mapped_column(String(500), default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+    removed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

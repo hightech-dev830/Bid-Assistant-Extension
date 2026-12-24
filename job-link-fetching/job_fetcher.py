@@ -3,7 +3,8 @@
 Reads jobs from company job sites (Greenhouse, Lever, Ashby, Workable, Recruitee,
 SmartRecruiters; companies in companies/<site>.txt) and job boards (Remote OK, Remotive,
 Himalayas, Jobicy, Arbeitnow, We Work Remotely, Working Nomads), keeps the jobs whose title
-has a word from keywords.txt, and saves the newest 5 per company (remote, hybrid and onsite)
+has a word from keywords.txt and whose location is in the US (parsing.is_us_location; one that names no
+place, like "Remote", counts), and saves the newest 5 per company (remote, hybrid and onsite)
 into the Bid Assistant database. A company found on several sources counts once, and a job
 posted on two sources is saved once (the company's own site wins). The `source` column says
 where each job link came from.
@@ -22,6 +23,7 @@ Settings page, read again before every run.
     python job_fetcher.py --interval 30              ignore the setting, wait 30 minutes
     python job_fetcher.py --per-company 10           keep 10 per company instead of the setting
     python job_fetcher.py --all                      keep every title, ignore keywords.txt
+    python job_fetcher.py --any-country              keep jobs in every country (default: US jobs only)
 
 Tables: fetched_jobs, fetched_job_events (new / updated / closed / expired / reopened),
 job_fetch_runs (one row per run with counts per source).
@@ -36,13 +38,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from sqlalchemy import (JSON, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint,
                         create_engine, delete, func, inspect, select, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
-from parsing import Keywords, TRACKED, build_row, company_key, parse_time, read_keywords, title_key
+from parsing import Keywords, TRACKED, build_row, company_key, is_us_location, parse_time, read_keywords, title_key
 from sources import FEED, SOURCES, BoardGone, Http, read_companies
 
 HERE = Path(__file__).resolve().parent
@@ -186,6 +188,16 @@ def read_bid_jobs(engine) -> set[tuple[str, str]]:
     return {(s, j) for s, j in rows}
 
 
+def read_removed(engine) -> set[tuple[str, str]]:
+    """(source, job_id) of the jobs removed on the web dashboard: never saved again."""
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT source, job_id FROM job_link_removed")).all()
+    except Exception:  # the backend has not created job_link_removed yet
+        return set()
+    return {(s, j) for s, j in rows}
+
+
 def create_tables(engine) -> None:
     """create_all never alters a table that exists, so new columns are added here."""
     migrate_greenhouse_tables(engine)
@@ -231,22 +243,29 @@ def read_number(engine, keys: tuple[str, ...], default: float) -> float:
     return default
 
 
-def read_proxy(engine) -> str | None:
-    """The Settings page proxy, when "Use the proxy for job fetching" is on."""
-    rows = _settings(engine, "job_fetch_use_proxy", "proxy_url", "proxy_username", "proxy_password")
+PROXY_MODES = ("all", "blocked", "off")
+
+
+def proxy_url(value: str) -> str | None:
+    """host:port -> http://host:port; None when empty."""
+    value = (value or "").strip()
+    if not value or value.lower() == "off":
+        return None
+    return value if "://" in value else "http://" + value
+
+
+def read_proxy(engine) -> tuple[str | None, str]:
+    """(proxy URL, mode) from Settings -> Job fetching. Mode: all | blocked (see sources.Http)."""
+    rows = _settings(engine, "job_fetch_proxy_url", "job_fetch_proxy_mode")
     by_user = defaultdict(dict)
     for user_id, key, value in rows:
         by_user[user_id][key] = value
     for s in by_user.values():
-        if s.get("job_fetch_use_proxy") is True and (s.get("proxy_url") or "").strip():
-            url = s["proxy_url"].strip()
-            url = url if "://" in url else "http://" + url
-            parts = urlsplit(url)
-            user, password = (s.get("proxy_username") or "").strip(), s.get("proxy_password") or ""
-            if user and not parts.username:
-                url = f"{parts.scheme}://{quote(user, safe='')}{':' + quote(password, safe='') if password else ''}@{parts.netloc}"
-            return url
-    return None
+        mode = s.get("job_fetch_proxy_mode") if s.get("job_fetch_proxy_mode") in PROXY_MODES else "all"
+        url = proxy_url(s.get("job_fetch_proxy_url") or "")
+        if url and mode != "off":
+            return url, mode
+    return None, "off"
 
 
 # ---- fetching ---------------------------------------------------------------
@@ -340,8 +359,9 @@ def _stamp(job: dict) -> float:
     return stamp.timestamp() if stamp else 0.0
 
 
-def pick(results: dict, existing: dict, keywords: Keywords, limit: int, stats: dict, bid_jobs: set) -> list[dict]:
-    """The newest `limit` jobs per company whose title has a keyword, across all sources.
+def pick(results: dict, existing: dict, keywords: Keywords, limit: int, stats: dict, bid_jobs: set,
+         us_only: bool = True, removed: set = frozenset()) -> list[dict]:
+    """The newest `limit` US jobs per company whose title has a keyword, across all sources.
     The same job on two sources (same company, same title) is kept once: the company's own site
     wins over a job board, then the newer posting. Open jobs of lists that could not be read
     keep their place. Jobs with a bid are kept as well, outside the limit."""
@@ -351,8 +371,14 @@ def pick(results: dict, existing: dict, keywords: Keywords, limit: int, stats: d
         for job in result["jobs"]:
             hits = keywords.match(job["title"]) if keywords.active else []
             job["keywords"] = hits
+            if (source, job["job_id"]) in removed:
+                stats[source]["removed"] += 1
+                continue
             if (source, job["job_id"]) in bid_jobs:
                 job["bid"] = True
+            elif us_only and not is_us_location(job.get("location") or ""):
+                stats[source]["not_us"] += 1
+                continue
             elif keywords.active and not hits:
                 continue
             else:
@@ -498,7 +524,7 @@ def drop_unlisted(Session, plan, bid_jobs: set) -> None:
 COUNTS = ("listed", "matched", "kept", "downloaded", "new", "updated", "closed", "expired", "reopened", "replaced")
 
 
-def run_once(Session, http: Http, plan, keywords: Keywords, limit: int, bid_jobs: set) -> None:
+def run_once(Session, http: Http, plan, keywords: Keywords, limit: int, bid_jobs: set, us_only: bool = True) -> None:
     started = now()
     with Session() as db:
         run = JobFetchRun(started_at=started, per_company=limit)
@@ -517,7 +543,13 @@ def run_once(Session, http: Http, plan, keywords: Keywords, limit: int, bid_jobs
         stats[source]["listed"] += len(result["jobs"])
     with Session() as db:
         existing = {(r.source, r.board, r.job_id): r for r in db.scalars(select(FetchedJob))}
-        picked = pick(results, existing, keywords, limit, stats, bid_jobs)
+        removed = read_removed(db.get_bind())
+        picked = pick(results, existing, keywords, limit, stats, bid_jobs, us_only, removed)
+        if removed:
+            log.info("Skipped %d jobs removed on the web dashboard", sum(s["removed"] for s in stats.values()))
+        if us_only:
+            log.info("Skipped %s jobs outside the US (their location names another country or a town outside the US)",
+                     f"{sum(s['not_us'] for s in stats.values()):,}")
         log.info("Picked %s jobs from %s companies (newest %d each; %d repeats of a title at the same company skipped: other cities or other sources)",
                  f"{len(picked):,}", f"{len({company_key(j['company'] or j['board']) for j in picked}):,}", limit, stats["_"]["duplicates"])
         if stats["_"]["bid_jobs"]:
@@ -591,6 +623,9 @@ def main() -> None:
     ap.add_argument("--boards", nargs="+", help="only these companies (tokens in companies/*.txt)")
     ap.add_argument("--keywords", type=Path, default=HERE / "keywords.txt", help="file with one title keyword per line")
     ap.add_argument("--all", action="store_true", help="keep every title, ignore the keywords")
+    ap.add_argument("--any-country", action="store_true", help="keep jobs in every country, not only US jobs")
+    ap.add_argument("--proxy", help="proxy for this run instead of the Settings one (host:port or URL; 'off' for none)")
+    ap.add_argument("--proxy-mode", choices=PROXY_MODES[:2], default="all", help="with --proxy: all job sites, or only those that block this network")
     args = ap.parse_args()
     setup_logging()
 
@@ -614,12 +649,17 @@ def main() -> None:
                     bid_jobs = read_bid_jobs(engine)
                     if not args.sources and not args.boards:  # a partial test run must not delete the rest
                         drop_unlisted(Session, plan, bid_jobs)
-                    proxy = read_proxy(engine)
-                    if proxy:
-                        log.info("Proxy for job fetching is on: sites that block this network are read through %s", urlsplit(proxy).hostname)
-                    http = Http(proxy)
+                    proxy, mode = read_proxy(engine)
+                    if args.proxy is not None:
+                        proxy, mode = proxy_url(args.proxy), args.proxy_mode
+                    if proxy and mode != "off":
+                        where = "every job site is read" if mode == "all" else "sites that block this network are read"
+                        log.info("Proxy for job fetching: %s through %s", where, urlsplit(proxy).netloc.rpartition("@")[2])
+                    else:
+                        proxy = None
+                    http = Http(proxy, mode)
                     try:
-                        run_once(Session, http, plan, keywords, limit, bid_jobs)
+                        run_once(Session, http, plan, keywords, limit, bid_jobs, not args.any_country)
                     finally:
                         http.close()
             except Exception:

@@ -8,11 +8,11 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from sqlalchemy import (JSON, Column, DateTime, Float, Integer, MetaData, String, Table, Text, func,
+from sqlalchemy import (JSON, Column, DateTime, Float, Integer, MetaData, String, Table, Text, delete, func,
                         inspect, or_, select, text, tuple_)
 from sqlalchemy.orm import Session
 
-from ..models import Application, Job, JobLinkBid, now
+from ..models import Application, Job, JobLinkBid, RemovedJobLink, now
 
 _meta = MetaData()
 
@@ -201,6 +201,32 @@ def set_bid(db: Session, user_id: int, source: str, job_id: str, board: str,
     if notes is not None:
         bid.notes = notes
     return bid
+
+
+def remove_jobs(db: Session, user_id: int, ids: list[int]) -> int:
+    """Delete fetched jobs (with their history and bid status) and remember them in job_link_removed,
+    which the fetcher reads, so they are not saved again. Returns how many were removed."""
+    if not ids or not fetcher_tables_exist(db):
+        return 0
+    J = jobs_table.c
+    rows = db.execute(select(J.id, J.source, J.job_id, J.board, J.company, J.title, J.url, J.source_url)
+                      .where(J.id.in_(ids))).all()
+    if not rows:
+        return 0
+    refs = [(r.source, r.job_id) for r in rows]
+    known = set(db.execute(select(RemovedJobLink.source, RemovedJobLink.job_id)
+                           .where(tuple_(RemovedJobLink.source, RemovedJobLink.job_id).in_(refs))).all())
+    for r in rows:
+        if (r.source, r.job_id) not in known:
+            known.add((r.source, r.job_id))
+            db.add(RemovedJobLink(source=r.source, job_id=r.job_id, board=r.board or "", company=r.company or "",
+                                  title=r.title or "", url=r.url or r.source_url or "", removed_by=user_id))
+    db.execute(delete(JobLinkBid).where(tuple_(JobLinkBid.source, JobLinkBid.job_id).in_(refs)))
+    row_ids = [r.id for r in rows]
+    db.execute(delete(events_table).where(events_table.c.job_id.in_(row_ids)))
+    db.execute(delete(jobs_table).where(J.id.in_(row_ids)))
+    db.commit()
+    return len(rows)
 
 
 def migrate_bids(engine) -> None:

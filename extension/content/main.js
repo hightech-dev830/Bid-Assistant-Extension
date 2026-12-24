@@ -104,7 +104,8 @@
       <div id="companyRow" hidden><label for="company">Company name (not found on this page)</label><input id="company"></div>
       <select id="profile" aria-label="Profile"></select>
       <div id="idle"><button class="btn main" id="auto">${I.bolt}Auto apply<small>Generate + autofill</small></button>
-        <div class="duo"><button class="btn soft" id="gen">Generate resume</button><button class="btn soft" id="fill">Autofill page</button></div></div>
+        <div class="duo"><button class="btn soft" id="gen">Generate resume</button><button class="btn soft" id="fill">Autofill page</button></div>
+        <button class="btn line" id="preview" hidden>Preview resume</button></div>
       <ol class="run" id="steps" aria-live="polite"></ol>
       <div class="bar" id="bar" hidden><div></div></div>
       <div class="duo" id="running" hidden><button class="btn soft" id="pause">Pause</button><button class="btn line" id="stop">Stop</button></div>
@@ -238,6 +239,14 @@
     $('auto').disabled = $('gen').disabled = !ready;
     $('fill').disabled = !p;
     if (p && !ready) note('warn', 'This profile is not ready to generate resumes:', p.problems);
+    showPreview();
+  }
+  // Preview opens the latest generated resume of the selected profile as a PDF in a new tab.
+  async function showPreview() {
+    const { lastApp } = await chrome.storage.local.get('lastApp');
+    const mine = lastApp && lastApp.profileId === Number($('profile').value);
+    $('preview').hidden = !mine;
+    if (mine) $('preview').title = `Open the resume for ${[lastApp.title, lastApp.company].filter(Boolean).join(' at ')}`;
   }
   async function load() {
     $('notes').textContent = '';
@@ -249,13 +258,18 @@
       // The active profile belongs to this browser; the account-wide value only seeds it the first time.
       let { activeProfileId } = await chrome.storage.local.get('activeProfileId');
       if (activeProfileId === undefined) activeProfileId = settings.active_profile_id || null;
-      STEP.write = settings.claude_provider === 'openai' ? 'Finish with OpenAI' : 'Finish with Claude';
+      // Step names follow the providers chosen in Settings.
+      const NAMES = { api: 'Claude', claude_code: 'Claude Code', openai: 'OpenAI', deepseek: 'DeepSeek API' };
+      STEP.draft = apiDraft() ? `Draft with ${NAMES[settings.draft_provider]}` : 'Draft with DeepSeek';
+      STEP.write = `Finish with ${NAMES[settings.claude_provider] || 'Claude'}`;
       $('profile').textContent = '';
       for (const p of profiles) $('profile').add(new Option(p.name, p.id, false, p.id === activeProfileId));
       if (!profiles.length) return note('warn', 'Add a profile in the dashboard first.');
       showReadiness();
     } catch (e) { note('err', e.message); }
   }
+  // Step 1 runs through an API in the backend instead of the DeepSeek tab.
+  const apiDraft = () => !!settings && !!settings.draft_provider && settings.draft_provider !== 'deepseek_web';
   function toggle(open = panel.hidden) {
     panel.hidden = !open;
     place();
@@ -315,49 +329,66 @@
   }
 
   // ---- picture of the job posting -------------------------------------------------
-  // The part of the page that scrolls: the page itself, or on some job boards a large inner panel.
-  function pageScroller() {
-    const doc = document.scrollingElement || document.documentElement;
-    if (doc.scrollHeight > innerHeight + 40) return doc;
-    let best = doc, area = 0;
-    for (const el of document.body.querySelectorAll('*')) {
-      if (el.clientHeight < 200 || el.scrollHeight <= el.clientHeight + 40 || !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width * r.height > area) { area = r.width * r.height; best = el; }
+  const SHOT_W = 1920, SHOT_H = 1080;
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  // The heading that holds the job title, else the page's first visible main heading.
+  function titleElement() {
+    const want = (job.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const heads = [...document.querySelectorAll('h1, h2, h3, [class*="title" i], [data-testid*="title" i]')]
+      .filter((el) => !host.contains(el) && shown(el));
+    if (want) {
+      const hit = heads.find((el) => {
+        const t = (el.innerText || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        return t && t.length < want.length + 80 && (t.includes(want) || want.includes(t) && t.length > 8);
+      });
+      if (hit) return hit;
     }
-    return best;
+    return heads.find((el) => el.tagName === 'H1') || null;
   }
-  // Scrolls through the page and returns one JPEG (base64) of all of it. Fixed and sticky bars (site headers,
-  // cookie banners) are hidden after the first picture so they do not repeat down the page.
+  // The element that scrolls the title: the page itself, or on some job boards an inner panel.
+  function scrollerOf(el) {
+    const doc = document.scrollingElement || document.documentElement;
+    for (let n = el && el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (n.scrollHeight > n.clientHeight + 40 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+    }
+    return doc;
+  }
+  // One 1920x1080 JPEG (base64) of the screen with the job title on it. When the title is off screen the page
+  // is scrolled to it first. When the visible page is shorter than 1920x1080 allows, the strip below is taken
+  // as a second picture and joined on (fixed bars hidden for it so they do not repeat).
   async function captureJob() {
-    const el = pageScroller(), doc = el === (document.scrollingElement || document.documentElement);
-    const r = doc ? { left: 0, top: 0, width: document.documentElement.clientWidth, height: innerHeight } : el.getBoundingClientRect();
-    const box = { x: Math.max(0, r.left), y: Math.max(0, r.top) };
-    box.w = Math.min(r.right ?? r.width, document.documentElement.clientWidth) - box.x;
-    box.h = Math.min(r.bottom ?? r.height, innerHeight) - box.y;
+    const title = titleElement();
+    const el = scrollerOf(title), doc = el === (document.scrollingElement || document.documentElement);
+    const box = { x: 0, y: 0, w: document.documentElement.clientWidth, h: innerHeight };
     const start = el.scrollTop, hidden = [], parts = [];
     const go = (top) => el.scrollTo({ top, behavior: 'instant' });
     host.style.visibility = 'hidden';
     try {
+      if (title) {
+        const r = title.getBoundingClientRect();
+        // Already in the top part of the screen: take the screen as it is.
+        if (r.top < 0 || r.top > innerHeight * 0.45) go(el.scrollTop + r.top - Math.min(140, innerHeight * 0.15));
+      }
       await send({ type: 'capture.begin' });
-      for (let top = 0; parts.length < 30; top += box.h) {
-        go(top);
-        await sleep(parts.length ? 650 : 350); // the browser allows two captures a second; lazy images load meanwhile
+      const need = box.w * SHOT_H / SHOT_W; // page height that fills the picture at full width
+      for (let top = el.scrollTop; parts.length < 3; top += box.h) {
+        if (parts.length) go(top);
+        await sleep(parts.length ? 650 : 350); // the browser allows two captures a second; images load meanwhile
         const at = Math.round(el.scrollTop);
         if (parts.length && at <= parts[parts.length - 1]) break; // the end of the page
         if (!(await send({ type: 'capture.shot' }))) throw new Error('the tab must stay in front while it is captured');
         parts.push(at);
+        // Only a page that scrolls as a whole can be joined; an inner panel is fitted from one picture.
+        if (!doc || at - parts[0] + box.h >= need) break;
         if (parts.length === 1) {
           for (const n of document.body.querySelectorAll('*')) {
-            // A fixed frame around the scrolling panel itself stays.
-            if (n === host || n.contains(el) || !/^(fixed|sticky)$/.test(getComputedStyle(n).position)) continue;
+            if (n === host || !/^(fixed|sticky)$/.test(getComputedStyle(n).position)) continue;
             hidden.push([n, n.style.visibility]);
             n.style.visibility = 'hidden';
           }
         }
-        if (at + box.h >= el.scrollHeight - 2) break;
       }
-      return await send({ type: 'capture.stitch', parts, box, viewWidth: innerWidth });
+      return await send({ type: 'capture.stitch', parts, box, viewWidth: innerWidth, out: { w: SHOT_W, h: SHOT_H } });
     } finally {
       for (const [n, v] of hidden) n.style.visibility = v;
       go(start);
@@ -383,6 +414,15 @@
     }
     // Saved in the folder the resume files go to.
     if (shot) await api('POST', `/api/applications/${id}/screenshot`, { b64: shot }).catch((e) => note('warn', `The job page picture was not saved: ${e.message}`));
+    if (apiDraft()) {
+      // One backend run: first draft, final resume, files. A failed draft can still be pasted by hand.
+      try { return await finish(id, profileId, true); } catch (e) {
+        if (e instanceof Stopped) throw e;
+        const a = await api('GET', `/api/applications/${id}`).catch(() => null);
+        if (a && a.stage === 'drafting') { pending = { id, profileId, auto: mode === 'auto' }; e.message += ' You can run step 1 by hand and paste the JSON below.'; }
+        throw e;
+      }
+    }
     try { await draft(id, profileId); } catch (e) {
       if (e instanceof Stopped) await api('PUT', `/api/applications/${id}`, { status: 'stopped' }).catch(() => {});
       else pending = { id, profileId, auto: mode === 'auto' };
@@ -437,9 +477,11 @@
   }
 
   // Final resume and cover letter, then the Word and PDF files.
-  async function finish(id, profileId) {
+  // With `drafting`, the backend writes the first draft through the API first.
+  async function finish(id, profileId, drafting = false) {
     await checkpoint();
-    step('write', 'The cover letter comes with it.');
+    if (drafting) step('draft', 'Your initial resume is matched to this job.');
+    else step('write', 'The cover letter comes with it.');
     await api('POST', `/api/applications/${id}/generate`);
     runState.appId = id;
     if (runState.stopped) backendControl('stop'); else if (runState.paused) backendControl('pause');
@@ -447,6 +489,7 @@
       await sleep(1500);
       const a = await api('GET', `/api/applications/${id}`);
       if (a.status === 'generating') {
+        if (drafting && a.stage === 'writing' && !runState.writing) { runState.writing = true; step('write', 'The cover letter comes with it.'); }
         if (a.stage === 'documents' && !runState.docs) { runState.docs = true; step('docs'); }
         continue;
       }
@@ -458,6 +501,7 @@
       note('ok', 'Resume pack saved to ' + a.output_dir);
       if (a.error) note('warn', a.error);
       if (a.review_notes.length) note('warn', 'Check before sending:', a.review_notes.slice(0, 8));
+      showPreview();
       return;
     }
   }
@@ -599,6 +643,10 @@
   const fresh = async () => { showJob(); if (pending) { await api('DELETE', `/api/applications/${pending.id}`).catch(() => {}); pending = null; } };
   $('gen').onclick = () => run('gen', async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
   $('fill').onclick = () => run('fill', autofill);
+  $('preview').onclick = async () => {
+    const { lastApp } = await chrome.storage.local.get('lastApp');
+    if (lastApp) send({ type: 'openPreview', id: lastApp.id }).catch((e) => note('err', e.message));
+  };
   $('auto').onclick = () => run('auto', async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
   $('pasteGo').onclick = () => {
     const { id, profileId, auto } = pending;

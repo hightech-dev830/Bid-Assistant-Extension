@@ -16,8 +16,12 @@ Spec keys:
   gap               space before a section heading, in points; margin: page margins in inches
   ats               one column with plain text order, safest for applicant tracking systems
 """
+import random
 
-DEFAULT_ID = "classic"
+
+DEFAULT_ID = "modern"
+# Templates that were removed: profiles and applications that used one get DEFAULT_ID.
+REMOVED = ("classic",)
 
 BASE = {
     "font": "Calibri", "head_font": "", "size": 10.5, "name_size": 20,
@@ -29,7 +33,6 @@ BASE = {
 }
 
 _TEMPLATES = [
-    ("classic", "Classic", "Centred header and navy section rules. The original layout.", {}),
     ("executive", "Executive", "Garamond, capital name, sections framed by fine lines.",
      {"font": "Garamond", "size": 11.5, "name_size": 24, "accent": "111111", "name_caps": True, "header_rule": True,
       "heading": "boxed", "gap": 11, "margin": 0.8}),
@@ -75,6 +78,57 @@ _TEMPLATES = [
     ("nordic", "Nordic", "Corbel and Candara in muted blue-grey, generous spacing.",
      {"font": "Corbel", "head_font": "Candara", "size": 10.5, "accent": "5B6B7F", "header": "left", "heading": "caps",
       "bullet": "–", "gap": 13, "margin": 0.85}),
+    ("crisp", "Crisp", "Tahoma, left header, cobalt underlined section titles.",
+     {"font": "Tahoma", "size": 9.5, "accent": "1D4ED8", "header": "left", "heading": "underline"}),
+    ("constantia", "Constantia", "Constantia serif, plum small capitals, a fine line under the name.",
+     {"font": "Constantia", "size": 10.5, "name_size": 22, "accent": "6B21A8", "header_rule": True, "heading": "underline",
+      "heading_case": "small"}),
+    ("franklin", "Franklin", "Franklin Gothic, section titles on charcoal bands.",
+     {"font": "Franklin Gothic Book", "head_font": "Franklin Gothic Medium", "size": 10, "accent": "374151", "header": "left",
+      "heading": "band"}),
+    ("gill-sans", "Gill Sans", "Gill Sans with teal titles; name left, contact right.",
+     {"font": "Gill Sans MT", "size": 10.5, "accent": "0E7490", "header": "split", "heading": "title", "heading_case": "title"}),
+    ("lucida", "Lucida", "Lucida Sans, indigo side bars, dates beside each title.",
+     {"font": "Lucida Sans", "size": 9, "name_size": 18, "accent": "4338CA", "header": "left", "heading": "bar", "dates": "inline"}),
+    ("bookman", "Bookman", "Bookman Old Style, capital name, wine-red framed titles.",
+     {"font": "Bookman Old Style", "size": 10, "accent": "9F1239", "name_caps": True, "heading": "boxed", "margin": 0.75}),
+    ("cambria-line", "Cambria Line", "Cambria, left header with a rule under it, charcoal section rules.",
+     {"font": "Cambria", "size": 10.5, "accent": "1F2937", "header": "left", "header_rule": True}),
+    ("engineered", "Engineered", "Bahnschrift headings, Segoe UI text, electric blue bars.",
+     {"font": "Segoe UI", "head_font": "Bahnschrift", "size": 10, "accent": "2563EB", "header": "left", "heading": "bar"}),
+    ("rockwell", "Rockwell", "Rockwell slab headings under a rust band.",
+     {"head_font": "Rockwell", "accent": "9A3412", "header": "band", "heading": "caps"}),
+    ("sidebar-forest", "Sidebar Forest", "Two columns with a pale green side column on the left.",
+     {"accent": "166534", "header": "left", "heading": "caps", "layout": "sidebar"}),
+    ("sidebar-plum", "Sidebar Plum", "Candara, dark plum side column with white text.",
+     {"font": "Candara", "size": 10, "accent": "A21CAF", "header": "left", "heading": "caps", "layout": "sidebar",
+      "sidebar_fill": "3B0764", "sidebar_dark": True}),
+    ("sidebar-sand", "Sidebar Sand", "Garamond, warm sand side column on the right.",
+     {"font": "Garamond", "size": 11, "accent": "92400E", "header": "left", "heading": "underline", "layout": "sidebar_right",
+      "sidebar_fill": "F5EBDD"}),
+    ("sidebar-teal", "Sidebar Teal", "Deep teal side column on the right with white text.",
+     {"font": "Segoe UI", "size": 9.5, "accent": "0F766E", "header": "left", "heading": "caps", "layout": "sidebar_right",
+      "sidebar_fill": "134E4A", "sidebar_dark": True}),
+    ("consultant", "Consultant", "Cambria headings on graphite bands; name left, contact right.",
+     {"head_font": "Cambria", "accent": "334155", "header": "split", "heading": "band"}),
+    ("product", "Product", "Segoe UI with coral section titles, roomy.",
+     {"font": "Segoe UI", "size": 10, "accent": "E11D48", "header": "left", "heading": "title", "heading_case": "title", "gap": 11}),
+    ("analyst", "Analyst", "Arial, dense, dates beside the title, navy underlines.",
+     {"font": "Arial", "size": 9.5, "name_size": 18, "accent": "1E40AF", "header": "split", "heading": "underline",
+      "dates": "inline", "gap": 6, "margin": 0.55}),
+    ("ivy", "Ivy", "Garamond, large name, dark green small capitals. Formal.",
+     {"font": "Garamond", "size": 11.5, "name_size": 26, "accent": "14532D", "heading_case": "small", "header_rule": True,
+      "margin": 0.85}),
+    ("mono-tech", "Mono Tech", "Consolas headings in amber, dates beside the title.",
+     {"font": "Segoe UI", "head_font": "Consolas", "size": 10, "accent": "B45309", "header": "left", "heading": "bar",
+      "bullet": "›", "dates": "inline"}),
+    ("calm", "Calm", "Calibri in sage green, no lines, gentle spacing.",
+     {"size": 10.5, "accent": "4D7C0F", "muted": "6B7280", "header": "left", "heading": "caps", "bullet": "–", "gap": 12}),
+    ("midnight", "Midnight", "Midnight blue band header with framed section titles.",
+     {"font": "Segoe UI", "size": 10, "accent": "1E1B4B", "header": "band", "heading": "boxed"}),
+    ("editorial", "Editorial", "Georgia, capital name, crimson underlined titles.",
+     {"font": "Georgia", "size": 10, "name_size": 22, "accent": "B91C1C", "name_caps": True, "header": "left",
+      "header_rule": True, "heading": "underline"}),
 ]
 
 TEMPLATES = {}
@@ -85,8 +139,19 @@ for _id, _name, _desc, _over in _TEMPLATES:
     TEMPLATES[_id] = spec
 
 
+MODES = ("manual", "random")
+
+
 def get(template_id: str | None) -> dict:
+    """The template's spec; an unknown or removed id gives the default."""
     return TEMPLATES.get(template_id or "", TEMPLATES[DEFAULT_ID])
+
+
+def pick(mode: str | None, chosen: str | None, previous: str | None) -> str:
+    """The template for a new resume pack: the chosen one, or in random mode any other than the previous pack's."""
+    if mode != "random":
+        return get(chosen)["id"]
+    return random.choice([t for t in TEMPLATES if t != previous] or list(TEMPLATES))
 
 
 # Shown in previews until the profile has a generated resume.

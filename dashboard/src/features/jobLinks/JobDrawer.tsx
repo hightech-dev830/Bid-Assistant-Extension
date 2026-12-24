@@ -22,7 +22,8 @@ function eventText(e: JobEvent): string {
   return label(e.event);
 }
 
-export function JobDrawer({ id, onClose }: { id: number | null; onClose: () => void }) {
+/** onRemove removes the job (the page shows any error) and should close the drawer. */
+export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClose: () => void; onRemove: (id: number) => void }) {
   const { data: job, error, isLoading } = useJobLink(id);
   const update = useUpdateBid();
   const [notes, setNotes] = useState('');
@@ -53,6 +54,9 @@ export function JobDrawer({ id, onClose }: { id: number | null; onClose: () => v
               {job.source_url && job.source_url !== job.url && (
                 <a className="btn line sm" href={job.source_url} target="_blank" rel="noreferrer">{job.source_label} page</a>
               )}
+              <button className="btn danger sm" onClick={() => onRemove(job.id)}>
+                <Icon name="trash" size={16} /> Remove
+              </button>
             </div>
           </header>
 

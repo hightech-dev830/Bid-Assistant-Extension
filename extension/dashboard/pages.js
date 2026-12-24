@@ -58,8 +58,8 @@ async function dashboardPage() {
 }
 
 // ---- applications -----------------------------------------------------------
-const STEPS = [['read', 'Read the job', 'Title, company, pay and description come from the page.'], ['write', 'Draft with DeepSeek', 'Your initial resume is matched to this job.'],
-  ['done', 'Finish with Claude', 'You get the final resume and cover letter as Word and PDF.'], ['fill', 'Autofill the form', 'Your profile and saved answers go into the page.']];
+const STEPS = [['read', 'Read the job', 'Title, company, pay and description come from the page.'], ['write', 'First draft', 'Your initial resume is matched to this job (DeepSeek chat or the API chosen in Settings).'],
+  ['done', 'Final resume', 'You get the final resume and cover letter as Word and PDF.'], ['fill', 'Autofill the form', 'Your profile and saved answers go into the page.']];
 
 async function applicationsPage() {
   const f = ui.apps;
@@ -98,13 +98,14 @@ async function applicationDialog(id, statuses) {
     ${a.error ? `<div class="msg r">${esc(a.error)}</div>` : ''}
     ${a.review_notes.length ? `<div class="msg">Check before sending:<ul>${a.review_notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
     <p><a href="${esc(safeUrl(a.job.url))}" target="_blank" rel="noopener">${esc(a.job.url)}</a></p>
-    <p class="sub">${esc(a.profile_name)}, created ${when(a.created_at)}${a.applied_at ? `, applied ${when(a.applied_at)}` : ''}${a.output_dir ? `<br>${esc(a.output_dir)}` : ''}</p>
+    <p class="sub">${esc(a.profile_name)}${a.resume_template ? `, ${esc(a.resume_template)} template` : ''}, created ${when(a.created_at)}${a.applied_at ? `, applied ${when(a.applied_at)}` : ''}${a.output_dir ? `<br>${esc(a.output_dir)}` : ''}</p>
     <div class="g">${field('Status', `<select id="dStatus">${options(statuses.map((s) => [s, cap(s)]), a.status)}</select>`)}${field('Notes', input('id="dNotes"', a.notes), 8)}</div>
     ${block('Cover letter', a.cover_letter)}
     ${block('Resume', a.resume_json && [a.resume_json.headline, a.resume_json.summary, ...(a.resume_json.experience || []).map((j) => `${j.title}, ${j.company} (${j.start_date} to ${j.end_date})\n${(j.bullets || []).map((b) => '- ' + b).join('\n')}`)].filter(Boolean).join('\n\n'))}
     ${block('Job description', a.job.description)}
     ${block('History', a.events.map((e) => `${when(e.created_at)}  ${cap(e.type)}${e.detail.to ? ` (${e.detail.from} to ${e.detail.to})` : ''}`).join('\n'))}
-    <div class="btns"><button class="btn" id="dSave">Save changes</button><button class="btn line" data-close>Close</button><button class="btn danger" id="dDelete">${icon('trash')}Delete record</button></div>`);
+    <div class="btns"><button class="btn" id="dSave">Save changes</button>${a.files.some((k) => k.startsWith('resume_')) ? '<button class="btn soft" id="dPreview">Preview resume</button>' : ''}<button class="btn line" data-close>Close</button><button class="btn danger" id="dDelete">${icon('trash')}Delete record</button></div>`);
+  if ($('#dPreview')) $('#dPreview').onclick = () => window.open(chrome.runtime.getURL(`dashboard/preview.html?app=${id}`), '_blank');
   $('#dSave').onclick = guard(async () => { await api('PUT', `/api/applications/${id}`, { status: $('#dStatus').value, notes: $('#dNotes').value }); m.close(); toast('Changes saved'); await applicationsPage(); });
   $('#dDelete').onclick = guard(async () => { if (!confirm('Delete this record? The saved files stay on disk.')) return; await api('DELETE', `/api/applications/${id}`); m.close(); await applicationsPage(); });
 }
@@ -162,11 +163,12 @@ async function profilesPage() {
       <div class="sec"><div id="ready"></div>
         <h2>Personal info</h2><p class="sub">Used in the resume header and to autofill forms.</p><div class="g">${field('Profile name', input('id="pName"', p.name))}${infoFields(PERSONAL)}</div></div>
       <div class="sec"><h2>Links</h2><p class="sub">Leave blank anything you don't want filled in.</p><div class="g">${infoFields(LINKS)}</div></div>
-      <div class="sec"><h2>Initial resume</h2><p class="sub">Attached as it is to the DeepSeek chat with your DeepSeek prompt.</p>
+      <div class="sec"><h2>Initial resume</h2><p class="sub">Goes to step 1 with your DeepSeek prompt: attached as it is to the DeepSeek chat, or sent as text to an API.</p>
         <div class="drop"><em>${icon('read')}</em><div><b id="resumeName"></b><span class="sub">Word or PDF</span></div><button class="btn soft" id="upload">Upload resume</button><input type="file" id="resumeFile" accept=".docx,.pdf" hidden></div></div>
-      <div class="sec"><h2>Resume template</h2><p class="sub">The look of the generated resume and cover letter. Applies to new bids.</p><div class="tplcur" id="tplCur"></div></div>
-      <div class="two"><div class="sec"><div class="sech"><div><h2>DeepSeek prompt</h2><p class="sub">Step 1: sent to DeepSeek with your initial resume and the job description.</p></div><button class="btn line sm" id="resetChat" title="The next bid starts a new DeepSeek chat">Reset thread</button></div><textarea class="mono" id="pDeepseek" rows="12" aria-label="DeepSeek prompt">${esc(p.deepseek_prompt)}</textarea></div>
-        <div class="sec"><div class="sech"><div><h2>Claude prompt</h2><p class="sub">Step 2: the system prompt for the final resume and cover letter. Gets the DeepSeek JSON and the job description.</p></div></div><textarea class="mono" id="pClaude" rows="12" aria-label="Claude prompt">${esc(p.claude_prompt)}</textarea></div></div>
+      <div class="sec"><div class="sech"><div><h2>Resume template</h2><p class="sub">The look of the generated resume and cover letter. Applies to new bids.</p></div>
+        <label class="tick" title="A random template for each bid"><input type="checkbox" class="sw" id="tplRandom" ${p.resume_template_mode === 'random' ? 'checked' : ''}>Random</label></div><div class="tplcur" id="tplCur"></div></div>
+      <div class="two"><div class="sec"><div class="sech"><div><h2>DeepSeek prompt</h2><p class="sub">Step 1: sent with your initial resume and the job description to the DeepSeek chat or the API chosen in Settings.</p></div><button class="btn line sm" id="resetChat" title="The next bid starts a new DeepSeek chat">Reset thread</button></div><textarea class="mono" id="pDeepseek" rows="12" aria-label="DeepSeek prompt">${esc(p.deepseek_prompt)}</textarea></div>
+        <div class="sec"><div class="sech"><div><h2>Claude prompt</h2><p class="sub">Step 2: the system prompt for the final resume and cover letter. Gets the step 1 resume JSON and the job description.</p></div></div><textarea class="mono" id="pClaude" rows="12" aria-label="Claude prompt">${esc(p.claude_prompt)}</textarea></div></div>
       <div class="acts"><button class="btn" id="save">Save profile</button><button class="btn line" id="export" title="Download this profile as a file you can import later">Export profile</button><button class="btn danger" id="del">${icon('trash')}Delete profile</button></div></div></div>`;
 
   $$('.plist a').forEach((a) => { a.onclick = (e) => { e.preventDefault(); ui.profile = Number(a.dataset.id); route(); }; });
@@ -180,6 +182,14 @@ async function profilesPage() {
   };
   status(p);
   showTemplate(p);
+  $('#tplRandom').onchange = guard(async (e) => {
+    try {
+      const saved = await api('PUT', `/api/profiles/${p.id}`, { resume_template_mode: e.target.checked ? 'random' : 'manual' });
+      p.resume_template_mode = saved.resume_template_mode;
+    } finally { e.target.checked = p.resume_template_mode === 'random'; }
+    showTemplate(p);
+    toast(p.resume_template_mode === 'random' ? 'Random template for each bid' : 'The chosen template is used for every bid');
+  });
   $('#save').onclick = guard(async () => {
     const saved = await api('PUT', `/api/profiles/${p.id}`, {
       name: $('#pName').value.trim() || p.name, info: { ...p.info, ...Object.fromEntries($$('[data-info]').map((el) => [el.dataset.info, el.value.trim()])) },
@@ -215,8 +225,11 @@ async function showTemplate(p) {
     const data = await api('GET', `/api/templates?profile_id=${p.id}`);
     if (!box.isConnected) return;
     const t = data.templates.find((x) => x.id === p.resume_template) || data.templates[0];
-    box.innerHTML = `${resumeThumb(t, data.resume, data.info, 150)}<div><b>${esc(t.name)}</b><span class="sub">${esc(t.description)}</span>${tplTags(t)}
-      <button class="btn soft" id="pickTpl">Choose template</button></div>`;
+    box.innerHTML = p.resume_template_mode === 'random'
+      ? `${resumeThumb(t, data.resume, data.info, 150)}<div><b>Random template</b><span class="sub">Each bid gets one of the ${data.templates.length} templates at random, never the same one twice in a row.</span>
+        <span class="sub">With Random off: ${esc(t.name)}</span><button class="btn soft" id="pickTpl">Browse templates</button></div>`
+      : `${resumeThumb(t, data.resume, data.info, 150)}<div><b>${esc(t.name)}</b><span class="sub">${esc(t.description)}</span>${tplTags(t)}
+        <button class="btn soft" id="pickTpl">Choose template</button></div>`;
     $('#pickTpl').onclick = () => templateGallery(p, data);
   } catch (e) { box.innerHTML = `<div class="msg r">${esc(e.message)}</div>`; }
 }
@@ -224,26 +237,30 @@ async function showTemplate(p) {
 // All templates in a grid; one opens large, with its exact PDF on request.
 function templateGallery(p, data) {
   const list = data.templates, pdfs = {};
+  // Nothing is "in use" while Random is on.
+  const current = () => (p.resume_template_mode === 'random' ? '' : p.resume_template);
   const m = openModal('', 'wide');
+  // Choosing one template turns Random off.
   const choose = guard(async (t) => {
-    const saved = await api('PUT', `/api/profiles/${p.id}`, { resume_template: t.id });
-    p.resume_template = saved.resume_template;
+    const saved = await api('PUT', `/api/profiles/${p.id}`, { resume_template: t.id, resume_template_mode: 'manual' });
+    Object.assign(p, { resume_template: saved.resume_template, resume_template_mode: saved.resume_template_mode });
+    if ($('#tplRandom')) $('#tplRandom').checked = false;
     m.close();
     showTemplate(p);
     toast(`${t.name} template selected`);
   });
   function grid() {
     m.innerHTML = `<div class="dh"><div><h1>Choose a resume template</h1><p class="sub">${list.length} templates. The preview uses ${esc(p.name)}'s latest generated resume, or a sample until there is one. Click a template to see it large.</p></div><button class="btn line" data-close>Close</button></div>
-      <div class="tpl-grid">${list.map((t) => `<button class="tpl-card ${t.id === p.resume_template ? 'on' : ''}" data-id="${t.id}">${resumeThumb(t, data.resume, data.info, 198)}<b>${esc(t.name)}</b><small>${esc(t.description)}</small>${tplTags(t, p.resume_template)}</button>`).join('')}</div>`;
+      <div class="tpl-grid">${list.map((t) => `<button class="tpl-card ${t.id === current() ? 'on' : ''}" data-id="${t.id}">${resumeThumb(t, data.resume, data.info, 198)}<b>${esc(t.name)}</b><small>${esc(t.description)}</small>${tplTags(t, current())}</button>`).join('')}</div>`;
     $$('.tpl-card', m).forEach((b) => { b.onclick = () => detail(list.findIndex((t) => t.id === b.dataset.id)); });
   }
   function detail(at) {
     const t = list[at];
     m.innerHTML = `<div class="dh"><div><h1>${esc(t.name)}</h1><p class="sub">Template ${at + 1} of ${list.length}. Arrow keys move between templates.</p></div><button class="btn line" data-close>Close</button></div>
       <div class="tpl-detail"><div id="tplBig">${pdfs[t.id] ? `<iframe src="${pdfs[t.id]}" title="${esc(t.name)} PDF"></iframe>` : resumeThumb(t, data.resume, data.info, 560)}</div>
-        <div class="side"><p>${esc(t.description)}</p>${tplTags(t, p.resume_template)}
+        <div class="side"><p>${esc(t.description)}</p>${tplTags(t, current())}
           <p class="sub">${t.ats ? 'One column in reading order: safe for applicant tracking systems.' : 'Two columns look good to people, but some applicant tracking systems read them out of order.'}</p>
-          <button class="btn" id="tplUse" ${t.id === p.resume_template ? 'disabled' : ''}>${t.id === p.resume_template ? 'In use' : 'Use this template'}</button>
+          <button class="btn" id="tplUse" ${t.id === current() ? 'disabled' : ''}>${t.id === current() ? 'In use' : 'Use this template'}</button>
           <button class="btn soft" id="tplPdf" ${pdfs[t.id] ? 'disabled' : ''}>${pdfs[t.id] ? 'Showing the exact PDF' : 'Exact PDF preview'}</button>
           <div class="duo"><button class="btn line" id="tplPrev">Previous</button><button class="btn line" id="tplNext">Next</button></div>
           <button class="btn line" id="tplAll">All templates</button></div></div>`;
@@ -386,8 +403,11 @@ async function hotkeySettings() {
 }
 
 // ---- settings ---------------------------------------------------------------
-// id: [name, model setting, key setting]
-const PROVIDERS = { api: ['Claude API', 'claude_model', 'anthropic_api_key'], claude_code: ['Claude Code session', 'claude_code_model', null], openai: ['OpenAI API', 'openai_model', 'openai_api_key'] };
+// id: [name, model setting, key setting, key label, key placeholder]
+const PROVIDERS = { api: ['Claude API', 'claude_model', 'anthropic_api_key', 'Anthropic API key', 'sk-ant-...'], claude_code: ['Claude Code session', 'claude_code_model', null],
+  openai: ['OpenAI API', 'openai_model', 'openai_api_key', 'OpenAI API key', 'sk-...'], deepseek: ['DeepSeek API', 'deepseek_model', 'deepseek_api_key', 'DeepSeek API key', 'sk-...'] };
+// Step 1 can also run in the DeepSeek web chat, which the extension drives in this browser.
+const DRAFT_PROVIDERS = { deepseek_web: ['DeepSeek chat (in this browser)'], ...PROVIDERS };
 
 async function settingsPage() {
   const [s, health, profiles] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/health'), api('GET', '/api/profiles')]);
@@ -395,10 +415,9 @@ async function settingsPage() {
   view.innerHTML = `<div class="head"><h1>Settings</h1></div><div class="panel">
     <div class="set"><div><h2>General</h2><p class="sub">Where resume packs are saved and which profile new bids use.</p></div><div class="g">${field('Save folder for resume packs', input('id="save_dir" placeholder="e.g. D:\\Bids"', s.save_dir), 6)}
       ${field('Active profile', `<select id="active">${options([['', 'None'], ...profiles.map((p) => [p.id, p.name])], active)}</select>`, 6, 'Stored in this browser')}${field('Backend URL', input('id="apiBase"', session.apiBase), 12, 'Stored in this browser')}</div></div>
-    <div class="set"><div><h2>DeepSeek</h2><p class="sub">Step 1: gets the DeepSeek prompt, your initial resume and the job description in your own DeepSeek web chat, and returns the resume as JSON. Stay logged in at chat.deepseek.com.</p></div><div class="g">
-      ${field('Edits before a new chat', input('id="dsEdits" min="1" max="50"', s.deepseek_max_edits, 'number'), 6)}</div></div>
-    <div class="set"><div><h2>Final resume</h2><p class="sub">Step 2: the profile's Claude prompt is the system prompt; the DeepSeek resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="ai"></div></div>
-    <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the Claude API, OpenAI API and Claude Code calls through a proxy. DeepSeek runs in your browser and does not use it.</p></div><div class="g">
+    <div class="set"><div><h2>Step 1: first resume</h2><p class="sub">Gets the profile's DeepSeek prompt, your initial resume and the job description, and returns the resume as JSON. The DeepSeek chat runs in your own browser tab (stay logged in at chat.deepseek.com); an API gets the resume's text and runs in the backend.</p></div><div class="g" id="aiDraft"></div></div>
+    <div class="set"><div><h2>Step 2: final resume</h2><p class="sub">The profile's Claude prompt is the system prompt; the step 1 resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="aiFinal"></div></div>
+    <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the API calls (Claude, OpenAI, DeepSeek) and Claude Code sessions through a proxy. The DeepSeek chat runs in your browser and does not use it.</p></div><div class="g">
       <label class="tick s12"><input type="checkbox" class="sw" id="proxyOn" ${s.proxy_enabled ? 'checked' : ''}>Use a proxy for AI API calls</label>
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
       ${field('Username', input('id="proxyUser" autocomplete="off" placeholder="Optional"', s.proxy_username), 6)}${field('Password', input('id="proxyPass" autocomplete="new-password" placeholder="Optional"', s.proxy_password, 'password'), 6)}
@@ -406,37 +425,60 @@ async function settingsPage() {
     <div class="set"><div><h2>Job fetching</h2><p class="sub">How job-link-fetching/job_fetcher.py collects job links from company job sites (Greenhouse, Lever, Ashby, ...) and job boards (Remote OK, Remotive, ...). The interval applies to the running script within a minute, the rest at its next run.</p></div><div class="g">
       ${field('Fetch jobs every (minutes)', input('id="jobMinutes" min="5" max="10080"', s.job_fetch_minutes, 'number'), 6, 'At least 5 minutes')}
       ${field('Jobs kept per company', input('id="jobPerCompany" min="1" max="500"', s.job_fetch_per_company, 'number'), 6, 'The newest ones; older ones are replaced')}
-      <label class="tick s12"><input type="checkbox" class="sw" id="jobProxy" ${s.job_fetch_use_proxy ? 'checked' : ''}>Use the proxy above for job sites that block this network</label></div></div>
+      ${field('Proxy for job fetching', input('id="jobProxyUrl" autocomplete="off" placeholder="host:port, http://user:pass@host:port or socks5://host:port"', s.job_fetch_proxy_url), 8, 'Its own proxy, not the AI proxy above')}
+      ${field('Use it', `<select id="jobProxyMode">${options([['all', 'For all job sites'], ['blocked', 'Only for sites that block this network'], ['off', 'Off']], s.job_fetch_proxy_mode)}</select>`, 4, 'A site the proxy cannot reach is read directly')}</div></div>
     <div class="set"><div><h2>Hotkeys</h2><p class="sub">Work on any job page, also while typing in an application form. Click a box and press the new keys; Backspace turns one off. Saved in this browser at once.</p></div><div class="g" id="hotkeys"></div></div>
     <div class="acts"><button class="btn" id="save">Save settings</button></div></div>
     <div class="panel db"><div class="set"><div><h2>Database</h2><p class="sub">Changing this reconnects the backend. Data is not copied between databases.</p>${health.db_ok ? `<div class="ok">${icon('check')}Connected</div>` : ''}</div>
       <div class="g">${dbFields(health.db)}<div class="s12"><button class="btn soft" id="dbSave">Save and reconnect</button></div></div></div></div>`;
 
-  let provider = s.claude_provider;
-  function drawAi() {
-    const [, modelKey, secretKey] = PROVIDERS[provider];
-    $('#ai').innerHTML = `${field('Provider', `<select id="provider">${options(Object.entries(PROVIDERS).map(([k, v]) => [k, v[0]]), provider)}</select>`)}${field('Model', '<select id="model"></select>', provider === 'api' ? 4 : 8)}
-      ${provider === 'api' ? field('Effort', `<select id="effort">${options(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => [e, cap(e)]), s.claude_effort)}</select>`) : ''}
-      ${secretKey ? field(provider === 'api' ? 'Anthropic API key' : 'OpenAI API key', input(`id="key" autocomplete="off" placeholder="${provider === 'api' ? 'sk-ant-...' : 'sk-...'}"`, s[secretKey], 'password'), 12) : ''}<p class="sub s12" id="modelNote"></p>`;
+  // One block per step: provider, model, and the provider's key (keys and model lists are shared by both steps).
+  const steps = {
+    draft: { box: '#aiDraft', list: DRAFT_PROVIDERS, provider: s.draft_provider || 'deepseek_web', effort: false },
+    final: { box: '#aiFinal', list: PROVIDERS, provider: s.claude_provider, effort: true },
+  };
+  // Step 1 keeps its own model (draft_model); step 2 keeps one per provider.
+  // ("" is a real choice for Claude Code: the account's default model.)
+  const savedModel = (name, p) => (name === 'draft' && p === s.draft_provider ? s.draft_model ?? '' : s[PROVIDERS[p][1]]);
+  function drawStep(name) {
+    const st = steps[name], p = st.provider, id = (x) => name + x;
+    const pick = field('Provider', `<select id="${id('Provider')}">${options(Object.entries(st.list).map(([k, v]) => [k, v[0]]), p)}</select>`);
+    if (p === 'deepseek_web') {
+      $(st.box).innerHTML = `${pick}${field('Edits before a new chat', input('id="dsEdits" min="1" max="50"', s.deepseek_max_edits, 'number'), 4)}`;
+      $(`#${id('Provider')}`).onchange = (e) => { st.provider = e.target.value; drawStep(name); };
+      return;
+    }
+    const [label, , secretKey, keyLabel, keyHint] = PROVIDERS[p];
+    const withEffort = st.effort && p === 'api';
+    $(st.box).innerHTML = `${pick}${field('Model', `<select id="${id('Model')}"></select>`, withEffort ? 4 : 8)}
+      ${withEffort ? field('Effort', `<select id="effort">${options(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => [e, cap(e)]), s.claude_effort)}</select>`) : ''}
+      ${secretKey ? field(keyLabel, input(`id="${id('Key')}" autocomplete="off" placeholder="${keyHint}"`, s[secretKey], 'password'), 12) : ''}<p class="sub s12" id="${id('Note')}"></p>`;
+    const model = () => $(`#${id('Model')}`), note = (t) => { $(`#${id('Note')}`).textContent = t; };
     const loadModels = async () => {
-      const mine = provider, saved = s[modelKey];
-      $('#model').innerHTML = options([[saved, saved || 'Loading models']], saved);
-      $('#modelNote').textContent = 'Loading models from your account.';
+      const saved = savedModel(name, p);
+      model().innerHTML = options([[saved, saved || 'Loading models']], saved);
+      note('Loading models from your account.');
       try {
-        const models = await api('GET', `/api/models?provider=${mine}`);
-        if (mine !== provider || !$('#model')) return;
-        $('#model').innerHTML = options([...(models.some((m) => m.id === saved) ? [] : [[saved, saved ? `${saved} (not available to this key)` : 'Choose a model']]), ...models.map((m) => [m.id, m.label])], saved);
-        $('#modelNote').textContent = mine === 'claude_code' ? 'Uses the Claude Code login on this computer. No API key needed.' : `${models.length} models available to this key.`;
+        const models = await api('GET', `/api/models?provider=${p}`);
+        if (st.provider !== p || !model()) return;
+        model().innerHTML = options([...(models.some((m) => m.id === saved) ? [] : [[saved, saved ? `${saved} (not available to this key)` : 'Choose a model']]), ...models.map((m) => [m.id, m.label])], saved);
+        note(p === 'claude_code' ? 'Uses the Claude Code login on this computer. No API key needed.' : `${models.length} models available to this ${label} key.`);
       } catch (e) {
-        if (mine !== provider || !$('#model')) return;
-        $('#model').innerHTML = options([[saved, saved || 'Add a key to see models']], saved);
-        $('#modelNote').textContent = e.message;
+        if (st.provider !== p || !model()) return;
+        model().innerHTML = options([[saved, saved || 'Add a key to see models']], saved);
+        note(e.message);
       }
     };
-    $('#provider').onchange = (e) => { provider = e.target.value; drawAi(); };
-    if (secretKey) $('#key').onchange = guard(async () => { Object.assign(s, await api('PUT', '/api/settings', { [secretKey]: $('#key').value.trim() })); $('#key').value = s[secretKey]; await loadModels(); });
+    $(`#${id('Provider')}`).onchange = (e) => { st.provider = e.target.value; drawStep(name); };
+    if (secretKey) {
+      $(`#${id('Key')}`).onchange = guard(async (e) => {
+        Object.assign(s, await api('PUT', '/api/settings', { [secretKey]: e.target.value.trim() }));
+        drawAi(); // the other step may show the same key
+      });
+    }
     loadModels();
   }
+  const drawAi = () => { drawStep('draft'); drawStep('final'); };
   drawAi();
   hotkeySettings();
   const proxyValues = () => ({ proxy_enabled: $('#proxyOn').checked, proxy_url: $('#proxyUrl').value.trim(), proxy_username: $('#proxyUser').value.trim(), proxy_password: $('#proxyPass').value });
@@ -446,20 +488,25 @@ async function settingsPage() {
   // The model list is fetched through the proxy, so loading it is the connection test.
   $('#proxyTest').onclick = guard(async () => {
     Object.assign(s, await api('PUT', '/api/settings', proxyValues()));
+    const provider = steps.final.provider;
     const models = await api('GET', `/api/models?provider=${provider}`);
     toast(`${s.proxy_enabled ? 'Proxy works' : 'Proxy is off'}: ${PROVIDERS[provider][0]} answered with ${models.length} models`);
     drawAi();
   });
   $('#save').onclick = guard(async () => {
-    if (provider === 'openai' && !$('#model').value) throw new Error('Choose an OpenAI model first.');
+    const draft = steps.draft.provider, final = steps.final.provider;
+    for (const [name, p] of [['draft', draft], ['final', final]]) {
+      if (p !== 'deepseek_web' && p !== 'claude_code' && !$(`#${name}Model`).value) throw new Error(`Choose a ${PROVIDERS[p][0]} model for step ${name === 'draft' ? 1 : 2} first.`);
+    }
     session.apiBase = $('#apiBase').value.trim().replace(/\/+$/, '') || DEFAULT_API;
     await chrome.storage.local.set({ apiBase: session.apiBase });
     await setActiveProfile(Number($('#active').value) || null);
-    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), claude_provider: provider, ...proxyValues(), deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
+    Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), ...proxyValues(),
+      draft_provider: draft, ...(draft === 'deepseek_web' ? { deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6) } : { draft_model: $('#draftModel').value }),
+      claude_provider: final, [PROVIDERS[final][1]]: $('#finalModel').value, ...(final === 'api' ? { claude_effort: $('#effort').value } : {}),
       job_fetch_minutes: Math.max(5, Number($('#jobMinutes').value) || 60),
       job_fetch_per_company: Math.max(1, Math.round(Number($('#jobPerCompany').value)) || 5),
-      job_fetch_use_proxy: $('#jobProxy').checked,
-      [PROVIDERS[provider][1]]: $('#model').value, ...(provider === 'api' ? { claude_effort: $('#effort').value } : {}) }));
+      job_fetch_proxy_url: $('#jobProxyUrl').value.trim(), job_fetch_proxy_mode: $('#jobProxyMode').value }));
     toast('Settings saved');
     drawAi();
   });

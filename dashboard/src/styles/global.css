@@ -9,7 +9,7 @@
   --ink: #1B1036; --ink-2: #5D5476; --ink-3: #756D8C;
   --canvas: #F4F3F9; --panel: #fff; --line: #E2DFEC; --field: #CBC6DA; --ghost: #EEECF5;
   --amber: #FFB224; --amber-50: #FFF6E3; --amber-ink: #7A4A00;
-  --green: #0B7A53; --green-50: #E2F5EC; --red: #B4232F; --red-50: #FDECEC;
+  --green: #0B7A53; --green-50: #E2F5EC; --red: #B4232F; --red-50: var(--red-50);
   --blue: #0B5CAD; --blue-50: #E6F0FB;
   --display: Bricolage, system-ui, sans-serif; --body: Instrument, system-ui, sans-serif; --mono: JBMono, Consolas, monospace;
   --radius: 14px;
@@ -57,6 +57,10 @@ select { appearance: none; padding-right: 34px; cursor: pointer;
 .btn:disabled { opacity: .45; cursor: default; }
 .icon-btn { width: 34px; height: 34px; border: 0; border-radius: 9px; background: none; color: var(--ink-2); display: inline-grid; place-items: center; cursor: pointer; }
 .icon-btn:hover { background: var(--ghost); color: var(--ink); }
+.icon-btn:disabled { opacity: .45; cursor: default; }
+.icon-btn.danger:hover { background: var(--red-50); color: var(--red); }
+.btn.danger { background: #fff; color: var(--red); box-shadow: inset 0 0 0 1px #F3C4C4; } .btn.danger:hover { background: var(--red-50); }
+.notice { padding: 10px 14px; border-radius: 10px; background: var(--red-50); }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .check { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 4px; white-space: nowrap; cursor: pointer; }
@@ -147,6 +151,8 @@ a.stat:hover { border-color: var(--violet-100); background: var(--violet-50); }
 .table.jobs tbody tr.selected { background: var(--violet-50); }
 .col-check { width: 40px; padding-right: 0 !important; }
 .col-link { width: 48px; }
+.col-actions { width: 96px; white-space: nowrap; }
+.actions { display: flex; gap: 2px; }
 .col-job { min-width: 280px; }
 .job-title { border: 0; background: none; padding: 0; text-align: left; font-weight: 650; font-size: 14.5px; color: var(--ink); cursor: pointer; }
 .job-title:hover { color: var(--violet-deep); text-decoration: underline; }

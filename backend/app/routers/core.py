@@ -91,12 +91,12 @@ def models(provider: str, user: User = Depends(current_user), db: Session = Depe
 
 
 # ---- profiles -------------------------------------------------------------
-PROFILE_FIELDS = ("name", "info", "deepseek_prompt", "claude_prompt", "resume_template")
+PROFILE_FIELDS = ("name", "info", "deepseek_prompt", "claude_prompt", "resume_template", "resume_template_mode")
 
 
 def profile_out(p: Profile) -> dict:
     return {"id": p.id, "name": p.name, "info": p.info or {}, "deepseek_prompt": p.deepseek_prompt or "", "claude_prompt": p.claude_prompt,
-            "resume_template": templates.get(p.resume_template)["id"],
+            "resume_template": templates.get(p.resume_template)["id"], "resume_template_mode": p.resume_template_mode or "manual",
             "resume_name": p.base_resume_filename if p.base_resume else "", "problems": problems(p)}
 
 
@@ -143,6 +143,8 @@ def update_profile(profile_id: int, body: dict = Body(...), user: User = Depends
     p = own_profile(db, user, profile_id)
     if "resume_template" in body and body["resume_template"] not in templates.TEMPLATES:
         raise HTTPException(400, "Unknown resume template.")
+    if "resume_template_mode" in body and body["resume_template_mode"] not in templates.MODES:
+        raise HTTPException(400, "The template mode must be manual or random.")
     for key in PROFILE_FIELDS:
         if key in body:
             setattr(p, key, body[key])
@@ -174,7 +176,7 @@ def export_profile(profile_id: int, user: User = Depends(current_user), db: Sess
         "format": EXPORT_FORMAT, "version": 1, "exported_at": datetime.now(timezone.utc).isoformat(),
         "profile": {
             "name": p.name, "info": p.info or {}, "deepseek_prompt": p.deepseek_prompt or "", "claude_prompt": p.claude_prompt or "",
-            "resume_template": templates.get(p.resume_template)["id"],
+            "resume_template": templates.get(p.resume_template)["id"], "resume_template_mode": p.resume_template_mode or "manual",
             "resume": {"filename": p.base_resume_filename, "b64": base64.b64encode(p.base_resume).decode()} if p.base_resume else None,
         },
         "answers": [{"question": a.question, "answer": a.answer, "type": a.field_type, "options": a.options or [],
@@ -206,9 +208,10 @@ def import_profile(body: dict = Body(...), user: User = Depends(current_user), d
         name, n = f"{base_name} ({n})", n + 1
     info = data.get("info") if isinstance(data.get("info"), dict) else {}
     template = data.get("resume_template") if data.get("resume_template") in templates.TEMPLATES else templates.DEFAULT_ID
+    mode = data.get("resume_template_mode") if data.get("resume_template_mode") in templates.MODES else "manual"
     p = Profile(user_id=user.id, name=name, info={str(k): str(v) for k, v in info.items() if v is not None},
                 deepseek_prompt=str(data.get("deepseek_prompt") or ""), claude_prompt=str(data.get("claude_prompt") or ""),
-                resume_template=template, base_resume=blob, base_resume_filename=filename, base_resume_text="")
+                resume_template=template, resume_template_mode=mode, base_resume=blob, base_resume_filename=filename, base_resume_text="")
     db.add(p)
     db.commit()
     catalog.ensure(db, p)  # the standard questions; imported answers fill them in below

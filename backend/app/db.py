@@ -47,6 +47,9 @@ def _seed(Session) -> None:
         db.query(Application).filter(Application.status == "generating").update(
             {"status": "error", "error": "The backend restarted during generation."})
         db.commit()
+        from .services.templates import DEFAULT_ID, REMOVED
+        db.query(Profile).filter(Profile.resume_template.in_(REMOVED)).update({"resume_template": DEFAULT_ID})
+        db.commit()
         for user in db.scalars(select(User)).all():
             profiles = db.scalars(select(Profile).where(Profile.user_id == user.id)).all()
             if len(profiles) == 1:  # early versions shared answers between profiles

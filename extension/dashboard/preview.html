@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Resume preview</title>
+  <link rel="icon" href="../icons/48.png">
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; background: var(--canvas); color: var(--ink); font-family: var(--body); }
+    header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--panel); box-shadow: 0 1px 0 var(--line); }
+    header .who { flex: 1; min-width: 0; }
+    header b { display: block; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    header span { color: var(--ink-3); font-size: 13px; }
+    .btn.on { background: var(--violet); color: #fff; }
+    main { flex: 1; display: flex; }
+    iframe { flex: 1; border: 0; background: #fff; }
+    .msg { margin: 40px auto; max-width: 560px; padding: 16px 18px; border-radius: 10px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="who"><b id="title">Resume preview</b><span id="sub"></span></div>
+    <button class="btn sm soft" id="resume_pdf" hidden>Resume</button>
+    <button class="btn sm soft" id="cover_pdf" hidden>Cover letter</button>
+    <button class="btn sm line" id="word" hidden>Download Word</button>
+  </header>
+  <main id="main"><div class="msg">Loading the resume...</div></main>
+  <script src="preview.js"></script>
+</body>
+</html>

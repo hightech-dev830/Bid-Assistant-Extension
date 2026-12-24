@@ -45,8 +45,8 @@ async function font(name) {
   return toBase64(await (await fetch(chrome.runtime.getURL(`fonts/${name}-latin-wght-normal.woff2`))).arrayBuffer());
 }
 
-// Full-page picture of a job posting: the page scrolls itself (main.js) and asks for one picture of the
-// visible part per position; the pictures are then joined into one JPEG.
+// Picture of a job posting: the page scrolls itself (main.js) and asks for one picture of the visible part
+// per position; the pictures are then joined and fitted into one JPEG of a fixed size (1920x1080).
 const shots = new Map(); // tabId -> data URLs
 async function captureShot(sender) {
   const tab = await chrome.tabs.get(sender.tab.id);
@@ -59,20 +59,23 @@ async function captureShot(sender) {
   }
   return false;
 }
-async function stitchShots({ parts, box, viewWidth }, sender) {
+async function stitchShots({ parts, box, viewWidth, out }, sender) {
   const urls = shots.get(sender.tab.id) || [];
   shots.delete(sender.tab.id);
   if (!urls.length || urls.length !== parts.length) return null;
   const images = await Promise.all(urls.map(async (u) => createImageBitmap(await (await fetch(u)).blob())));
   const k = images[0].width / viewWidth; // screen pixels per page pixel
-  const height = parts[parts.length - 1] + box.h;
-  const scale = Math.min(1, 16000 / (height * k)); // keep very long pages within what a canvas can hold
-  const canvas = new OffscreenCanvas(Math.round(box.w * k * scale), Math.round(height * k * scale));
+  const height = parts[parts.length - 1] - parts[0] + box.h; // page pixels covered by the pictures
+  // Fill the whole picture: full width, or full height when the pictures are too short (sides then cropped evenly).
+  const s = Math.max(out.w / box.w, out.h / height); // picture pixels per page pixel
+  const left = (out.w - box.w * s) / 2;
+  const canvas = new OffscreenCanvas(out.w, out.h);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingQuality = 'high';
   parts.forEach((top, i) => ctx.drawImage(images[i], box.x * k, box.y * k, box.w * k, box.h * k,
-    0, Math.round(top * k * scale), Math.round(box.w * k * scale), Math.round(box.h * k * scale)));
+    Math.round(left), Math.round((top - parts[0]) * s), Math.round(box.w * s), Math.round(box.h * s)));
   const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
   return toBase64(await blob.arrayBuffer());
 }
@@ -111,6 +114,11 @@ const handlers = {
   },
   api: (m) => api(m.method, m.path, m.body),
   openDashboard: (m) => openDashboard(m.hash),
+  // The generated resume PDF, in a new tab next to the job page.
+  openPreview: (m, sender) => chrome.tabs.create({
+    url: chrome.runtime.getURL(`dashboard/preview.html?app=${Number(m.id)}${m.kind ? `&kind=${m.kind}` : ''}`),
+    ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}),
+  }).then(() => true),
   // Scan every frame of the sender's tab (application forms often sit in iframes).
   'frames.scan': (m, sender) => inFrames(sender.tab.id, null, () => (globalThis.__bidAssist ? globalThis.__bidAssist.scan() : null)),
   // One field per call, so the page can pause or stop between fields.

@@ -1,5 +1,5 @@
 import type { JobLink } from '../../api/types';
-import { useUpdateBid } from '../../api/queries';
+import { useRemoveJobs, useUpdateBid } from '../../api/queries';
 import { Icon } from '../../components/Icon';
 import { Tag } from '../../components/ui';
 import { salaryText, shortDate, timeAgo } from '../../lib/format';
@@ -15,6 +15,7 @@ interface Props {
 
 export function JobTable({ items, selected, onSelect, onOpen }: Props) {
   const update = useUpdateBid();
+  const remove = useRemoveJobs();
   const allSelected = items.length > 0 && items.every((j) => selected.has(j.id));
 
   const toggle = (id: number) => {
@@ -40,7 +41,7 @@ export function JobTable({ items, selected, onSelect, onOpen }: Props) {
             <th>Salary</th>
             <th>Found</th>
             <th>Bid status</th>
-            <th className="col-link"><span className="sr-only">Open</span></th>
+            <th className="col-actions">Actions</th>
           </tr>
         </thead>
         <tbody>
@@ -73,10 +74,17 @@ export function JobTable({ items, selected, onSelect, onOpen }: Props) {
                 <BidStatusSelect compact value={job.bid.status} disabled={update.isPending && update.variables?.id === job.id}
                   label={`Bid status of ${job.title}`} onChange={(status) => update.mutate({ id: job.id, status })} />
               </td>
-              <td className="col-link" onClick={(e) => e.stopPropagation()}>
-                <a className="icon-btn" href={job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${job.title}`}>
-                  <Icon name="external" />
-                </a>
+              <td className="col-actions" onClick={(e) => e.stopPropagation()}>
+                <div className="actions">
+                  <a className="icon-btn" href={job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${job.title}`}>
+                    <Icon name="external" />
+                  </a>
+                  <button className="icon-btn danger" title="Remove this job link" aria-label={`Remove ${job.title}`}
+                    disabled={remove.isPending && remove.variables?.includes(job.id)}
+                    onClick={() => { remove.mutate([job.id]); if (selected.has(job.id)) toggle(job.id); }}>
+                    <Icon name="trash" />
+                  </button>
+                </div>
               </td>
             </tr>
           ))}

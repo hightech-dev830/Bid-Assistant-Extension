@@ -10,7 +10,7 @@ from ..db import get_db
 from ..models import Application, JobLinkBid, User, now
 from ..security import current_user
 from ..services.job_links import (BID_STATUSES, RUN_COUNTS, SOURCES, events_table, fetcher_tables_exist,
-                                  jobs_table, runs_table, set_bid, source_label, sync_extension)
+                                  jobs_table, remove_jobs, runs_table, set_bid, source_label, sync_extension)
 
 router = APIRouter(prefix="/api/job-links")
 J = jobs_table.c
@@ -235,3 +235,20 @@ def bulk_bid(body: dict = Body(...), user: User = Depends(current_user), db: Ses
         set_bid(db, user.id, source, job_ref, board, status)
     db.commit()
     return {"updated": len(rows)}
+
+
+@router.delete("/{job_id}")
+def remove_job_link(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Removes the job from the dashboard for good: the fetcher will not save it again."""
+    if not remove_jobs(db, user.id, [job_id]):
+        raise HTTPException(404, "Job not found")
+    return {"removed": 1}
+
+
+@router.post("/bulk-remove")
+def bulk_remove(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Body: {"ids": [job ids]}."""
+    ids = [int(i) for i in body.get("ids") or []][:1000]
+    if not ids:
+        raise HTTPException(400, "Choose jobs to remove")
+    return {"removed": remove_jobs(db, user.id, ids)}
