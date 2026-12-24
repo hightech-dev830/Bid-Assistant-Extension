@@ -1,0 +1,138 @@
+# Lever companies, one per line: "token  # Company Name" (the token is the part after jobs.lever.co/).
+# # starts a comment. Each company is listed once; delete a line to stop fetching it.
+21hhs                    # 21st Century Home Health Services Inc.
+solidcore                # [solidcore]
+abtaba                   # Above and Beyond Therapy
+agile-defense            # Agile Defense
+thinkahead               # AHEAD
+aisle_and_abroad         # Aisles & Abroad
+ajax                     # Ajax Systems
+aleph                    # Aleph
+alloy                    # Alloy.ai
+amityfdn                 # Amity Foundation
+amtengineering           # AMT Engineering
+andersencorp             # Andersen Corporation/Renewal by Andersen
+aogarciaagency           # AO Garcia Agency
+Aprio                    # Aprio
+arcteryx.com             # ARC'TERYX
+arcadia                  # Arcadia
+atomcomputing            # Atom Computing
+beautybarrage            # Beauty Barrage
+bluelightconsulting      # Bluelight Consulting
+boxlunch                 # BoxLunch & Hot Topic
+brightmachines           # Bright Machines
+brightedge               # BrightEdge
+brilliant                # Brilliant
+brillio-2                # Brillio
+buckmason                # Buck Mason
+cagents                  # CAI
+cellares                 # Cellares
+csit                     # Centre for Strategic Infocomm Technologies
+CesiumAstro              # CesiumAstro
+ciandt                   # CI&T
+cloudinary               # Cloudinary
+cogentanalytics          # Cogent Talent Solutions
+cfsenergy                # Commonwealth Fusion Systems
+cgsfederal               # Contact Government Services, LLC
+contentsquare            # Contentsquare
+crestoperations          # Crest Industries
+crosscountry-consulting  # CrossCountry Consulting
+crypto                   # Crypto.com
+crytek                   # Crytek
+cscgeneration-2          # CSC Generation
+hive                     # Deploy
+despegar                 # Despegar
+destinationknot          # Destination Careers
+dexterity                # Dexterity
+disher                   # DISHER
+distro                   # Distro
+dnllc                    # DN LLC
+espace                   # E-Space
+eliyan                   # Eliyan
+everlywell               # Everlywell
+filevine                 # Filevine
+finix                    # Finix
+flynncompanies           # Flynn Group of Companies
+getlabs                  # Getlabs
+ghj                      # GHJ
+givinghhc                # Giving Home Health Care
+gorh                     # Go RH
+gopuff                   # Gopuff
+greenlight               # Greenlight Financial Technology
+hermeus                  # Hermeus
+gohighlevel              # HighLevel
+idt                      # IDT
+inkitt                   # Inkitt
+insiderone               # Insider One
+insomniacookies          # Insomnia Cookies
+ion                      # ION Group
+jetsetpilates            # JETSET Pilates
+kabam                    # Kabam
+kpler                    # Kpler
+kyivstar                 # Kyivstar
+lalamove                 # Lalamove
+lsaweb                   # Language Services Associates, Inc.
+lansingschools           # Lansing School District
+larian                   # Larian Studios
+latitudeinc              # Latitudeinc
+lifestance               # LifeStance Health
+linkedin                 # Linkedin
+logrocket                # LogRocket
+lyrahealth               # Lyra Health
+mainspringenergy         # Mainspring Energy
+metabase                 # Metabase
+moonpay                  # MoonPay
+mosaictherapy            # Mosaic Pediatric Therapy
+murgadoautomotive        # Murgado Automotive Group
+neon                     # Neon Pagamentos
+ninjavan                 # Ninja Van
+octoenergy               # Octopus Energy Group
+outreach                 # Outreach
+palantir                 # Palantir Technologies
+parnalllaw               # Parnall Law
+paytm                    # Paytm
+paytmpayments            # Paytm Payments Services
+pigment                  # Pigment
+pivotal                  # Pivotal
+premiertruck             # Premier Truck Group
+pyka                     # Pyka
+ribbon                   # Ribbon.ai
+rigetti                  # Rigetti Computing
+ro                       # Ro
+rocketship               # Rocketship Public Schools
+roshalimaging            # Roshal Health
+rws                      # RWS TrainAI
+sila                     # Sila Services
+simonmed                 # SimonMed Imaging
+print-recruiting         # Social Influence LLC
+sonarsource              # Sonar
+spear                    # Spear Physical and Occupational Therapy
+spineandsportsmed        # SportsMed Physical Therapy
+standtogether            # Stand Together
+sunsrce                  # SunSource
+tala                     # Tala
+theathletic              # The Athletic Media Company
+menta                    # The Menta Education Group
+theodo                   # Theodo
+tomjames                 # Tom James Company
+usasurveyjob             # Toward
+trellis                  # Trellis
+tsmg                     # TSMG
+veeva                    # Veeva
+vida                     # Vida Health
+vohra                    # Vohra Physicians
+wachter                  # Wachter, Inc.
+wadetrim                 # Wade Trim
+waremalcomb              # Ware Malcomb
+wealthfront              # Wealthfront
+wattpad                  # WEBTOON Entertainment Inc. (Wattpad & WEBTOON Family of Brands)
+weloglobal               # Welo Global
+getwingapp               # Wing Assistant
+woven-by-toyota          # Woven by Toyota
+wyetechllc               # Wyetechllc
+xsolla                   # Xsolla
+Yassir                   # Yassir
+zeeco                    # Zeeco
+zeta                     # Zeta
+zilliz                   # Zilliz
+zoox                     # Zoox

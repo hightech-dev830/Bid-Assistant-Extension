@@ -84,6 +84,11 @@
     #notes { display:grid; gap:10px; } #notes:empty { display:none; }
     .note { padding:11px 14px; border-radius:12px; font-size:14px; overflow-wrap:anywhere; } .note ul { margin-top:4px; padding-left:18px; }
     .note.warn { background:#FFF6E3; color:#7A4A00; } .note.err { background:#FDECEC; color:#B4232F; } .note.ok { background:#E2F5EC; color:#0B7A53; }
+    .note.ask { background:var(--violet-50); color:var(--ink); display:grid; gap:12px; } .note.ask p { color:var(--ink-2); margin-top:-8px; }
+    .note.ask > div { display:grid; gap:12px; } .note.ask label { font-weight:600; overflow-wrap:anywhere; }
+    .note.ask textarea { font:400 14px/1.45 var(--body); }
+    .checks { display:grid; gap:6px; } .checks label { display:flex; gap:8px; align-items:flex-start; margin:0; font-weight:500 !important; }
+    .checks input { width:16px; height:16px; margin-top:3px; flex:none; }
     @keyframes sp { to { transform:rotate(1turn); } }
     @media (prefers-reduced-motion:reduce) { .run .i { animation:none !important; } }
   </style>
@@ -309,12 +314,66 @@
     throw new NeedsConfirm(message + ' Press the button again to continue.');
   }
 
+  // ---- picture of the job posting -------------------------------------------------
+  // The part of the page that scrolls: the page itself, or on some job boards a large inner panel.
+  function pageScroller() {
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc.scrollHeight > innerHeight + 40) return doc;
+    let best = doc, area = 0;
+    for (const el of document.body.querySelectorAll('*')) {
+      if (el.clientHeight < 200 || el.scrollHeight <= el.clientHeight + 40 || !/(auto|scroll)/.test(getComputedStyle(el).overflowY)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height > area) { area = r.width * r.height; best = el; }
+    }
+    return best;
+  }
+  // Scrolls through the page and returns one JPEG (base64) of all of it. Fixed and sticky bars (site headers,
+  // cookie banners) are hidden after the first picture so they do not repeat down the page.
+  async function captureJob() {
+    const el = pageScroller(), doc = el === (document.scrollingElement || document.documentElement);
+    const r = doc ? { left: 0, top: 0, width: document.documentElement.clientWidth, height: innerHeight } : el.getBoundingClientRect();
+    const box = { x: Math.max(0, r.left), y: Math.max(0, r.top) };
+    box.w = Math.min(r.right ?? r.width, document.documentElement.clientWidth) - box.x;
+    box.h = Math.min(r.bottom ?? r.height, innerHeight) - box.y;
+    const start = el.scrollTop, hidden = [], parts = [];
+    const go = (top) => el.scrollTo({ top, behavior: 'instant' });
+    host.style.visibility = 'hidden';
+    try {
+      await send({ type: 'capture.begin' });
+      for (let top = 0; parts.length < 30; top += box.h) {
+        go(top);
+        await sleep(parts.length ? 650 : 350); // the browser allows two captures a second; lazy images load meanwhile
+        const at = Math.round(el.scrollTop);
+        if (parts.length && at <= parts[parts.length - 1]) break; // the end of the page
+        if (!(await send({ type: 'capture.shot' }))) throw new Error('the tab must stay in front while it is captured');
+        parts.push(at);
+        if (parts.length === 1) {
+          for (const n of document.body.querySelectorAll('*')) {
+            // A fixed frame around the scrolling panel itself stays.
+            if (n === host || n.contains(el) || !/^(fixed|sticky)$/.test(getComputedStyle(n).position)) continue;
+            hidden.push([n, n.style.visibility]);
+            n.style.visibility = 'hidden';
+          }
+        }
+        if (at + box.h >= el.scrollHeight - 2) break;
+      }
+      return await send({ type: 'capture.stitch', parts, box, viewWidth: innerWidth });
+    } finally {
+      for (const [n, v] of hidden) n.style.visibility = v;
+      go(start);
+      host.style.visibility = '';
+    }
+  }
+
   async function generate(mode) {
     const profileId = Number($('profile').value);
     if (job.description.length < 200) throw new Error('No job description found. Select the description text on the page, then try again.');
     if (!job.company) job.company = $('company').value.trim();
     if (!job.company) throw new Error('Enter the company name above, then try again.');
     if (job.is_remote !== true) await confirmOnce('remote ' + job.url, job.is_remote === false ? 'This role does not look remote.' : 'This page does not confirm the role is remote.');
+    step('save', 'Taking a picture of the job page');
+    let shot = null;
+    try { shot = await captureJob(); } catch (e) { note('warn', `No picture of the job page: ${e.message}.`); }
     step('save');
     const started = await api('POST', '/api/applications/start', { job, profile_id: profileId, mode });
     const id = started.application.id;
@@ -322,6 +381,8 @@
       await api('DELETE', `/api/applications/${id}`);
       await confirmOnce('again ' + job.url + profileId, `This profile already has an application for this job (${started.duplicate.created_at.slice(0, 10)}).`);
     }
+    // Saved in the folder the resume files go to.
+    if (shot) await api('POST', `/api/applications/${id}/screenshot`, { b64: shot }).catch((e) => note('warn', `The job page picture was not saved: ${e.message}`));
     try { await draft(id, profileId); } catch (e) {
       if (e instanceof Stopped) await api('PUT', `/api/applications/${id}`, { status: 'stopped' }).catch(() => {});
       else pending = { id, profileId, auto: mode === 'auto' };
@@ -331,18 +392,23 @@
   }
 
   // First draft in the DeepSeek web chat: edit the same message for each job, new chat after the edit limit.
+  // An edit that does not give a usable draft costs that chat: it is deleted and a new chat is started.
   async function draft(id, profileId) {
     const req = await api('GET', `/api/applications/${id}/draft-request`);
-    let error = '';
+    let error = '', editFailed = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       await checkpoint();
       const { dsThreads = {} } = await chrome.storage.local.get('dsThreads');
       const chat = dsThreads[profileId], full = chat && chat.edits >= req.max_edits;
-      // Files that could not be put back on the edited message: start a new chat at once instead.
-      const edit = !!chat && !full && chat.version === req.version && !/re-attached/.test(error) && !(attempt === 3 && /edit|load/.test(error));
-      step('draft', (edit ? `Editing the chat (${chat.edits + 1} of ${req.max_edits})` : 'Starting a new chat') + (attempt > 1 ? `, try ${attempt} of 3` : ''));
+      const edit = !!chat && !full && !editFailed && chat.version === req.version;
+      const deleteUrl = chat && (full || editFailed) ? chat.url : '';
+      if (deleteUrl) { delete dsThreads[profileId]; await chrome.storage.local.set({ dsThreads }); }
+      const what = edit ? `Editing the chat (${chat.edits + 1} of ${req.max_edits})`
+        : editFailed && deleteUrl ? 'The edit failed: deleting that chat and starting a new one' : 'Starting a new chat';
+      editFailed = false;
+      step('draft', what + (attempt > 1 ? `, try ${attempt} of 3` : ''));
       const runId = `${id}-${attempt}-${Date.now()}`;
-      const task = { runId, edit, message: req.message, files: req.files, url: edit ? chat.url : 'https://chat.deepseek.com/', deleteUrl: full ? chat.url : '' };
+      const task = { runId, edit, message: req.message, files: req.files, url: edit ? chat.url : 'https://chat.deepseek.com/', deleteUrl };
       const front = attempt > 1; // some page updates only happen in a visible tab, so retries bring it forward
       await send({ type: 'ds.start', task, front });
       const res = await deepseekResult(runId, front);
@@ -352,6 +418,7 @@
       }
       error = res.error;
       if (res.ok) { try { return await api('POST', `/api/applications/${id}/draft`, { json: res.json }); } catch (e) { error = e.message; } }
+      editFailed = edit;
     }
     throw new Error(`DeepSeek: ${error} You can run it by hand and paste the JSON below.`);
   }
@@ -404,6 +471,15 @@
     const fields = frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
     if (!fields.length) throw new Error('No form fields found on this page.');
     const todo = fields.filter((f) => !f.filled);
+    // Dropdowns that list their choices only once opened: read them, so answers match a real choice.
+    const closed = todo.filter((f) => f.type === 'combobox' && !(f.options || []).length).slice(0, 40);
+    for (const [i, f] of closed.entries()) {
+      await checkpoint();
+      step('form', `Reading dropdown ${i + 1} of ${closed.length}`);
+      const [frameId, idx] = f.key.split(':').map(Number);
+      f.options = await send({ type: 'frames.options', frameId, idx }) || [];
+    }
+    step('form', 'Matching answers. Questions about your experience are answered from the resume.');
     const match = await api('POST', `/api/applications/${lastApp.id}/autofill-match`, { fields: todo });
     const entries = Object.entries(match.values), files = {};
     let filled = fields.length - todo.length, n = 0;
@@ -421,8 +497,77 @@
     step('fill', '', 'done');
     await api('POST', `/api/applications/${lastApp.id}/autofill-result`, { total: fields.length, filled });
     note(filled === fields.length ? 'ok' : 'warn', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
-    if (match.unanswered.length) note('warn', 'These need an answer (saved to your Answers page):', match.unanswered.slice(0, 8));
+    if (match.ai.length) note('ok', 'Answered by AI from this job and your resume. Check these:', match.ai.map((k) => match.values[k].label.slice(0, 90)));
+    if (match.ai_error) note('warn', `AI answers were skipped: ${match.ai_error}`);
+    if (match.unanswered.length) askForm(match.unanswered);
     return `Autofill completed ${filled}/${fields.length}.`;
+  }
+
+  // Questions nobody had an answer for, each with the same kind of control the form has (its dropdown choices,
+  // radio choices, checkboxes, text box), so the answer can be picked here, saved for next time and filled in.
+  function questionControl(q) {
+    const opts = q.options || [];
+    if (q.type === 'checkbox-group') {
+      const box = document.createElement('div');
+      box.className = 'checks';
+      for (const o of opts) {
+        const lab = box.appendChild(document.createElement('label')), c = lab.appendChild(document.createElement('input'));
+        c.type = 'checkbox'; c.value = o;
+        lab.append(o);
+      }
+      return { el: box, read: () => [...box.querySelectorAll('input:checked')].map((c) => c.value) };
+    }
+    let el;
+    if (q.type === 'checkbox' || opts.length) {
+      el = document.createElement('select');
+      el.add(new Option('Choose…', ''));
+      for (const o of q.type === 'checkbox' ? ['Yes', 'No'] : opts) el.add(new Option(o, o));
+    } else if (q.type === 'textarea') {
+      el = document.createElement('textarea');
+      el.rows = 3;
+    } else {
+      el = document.createElement('input');
+      el.type = ['number', 'date', 'email', 'tel', 'url'].includes(q.inputType) ? q.inputType : 'text';
+      if (q.type === 'combobox') el.placeholder = 'Type it as you would in the form';
+    }
+    return { el, read: () => el.value.trim() };
+  }
+  function askForm(items) {
+    const box = document.createElement('div'), list = document.createElement('div');
+    box.className = 'note ask';
+    box.appendChild(document.createElement('b')).textContent = `${items.length === 1 ? 'This question needs' : `These ${items.length} questions need`} your answer`;
+    box.appendChild(document.createElement('p')).textContent = 'Answers are saved to your Answers page and filled in on this form.';
+    const rows = items.map((q, i) => {
+      const row = list.appendChild(document.createElement('div')), lab = row.appendChild(document.createElement('label'));
+      const control = questionControl(q);
+      control.el.id = 'ask' + i;
+      lab.htmlFor = control.el.id;
+      lab.textContent = q.label;
+      row.appendChild(control.el);
+      return { q, row, read: control.read };
+    });
+    const go = document.createElement('button');
+    go.className = 'btn';
+    go.textContent = 'Save and fill';
+    box.append(list, go);
+    $('notes').appendChild(box);
+    go.onclick = async () => {
+      go.disabled = true;
+      let done = 0;
+      try {
+        for (const r of rows) {
+          const value = r.read();
+          if (!r.row.isConnected || (Array.isArray(value) ? !value.length : !value)) continue;
+          if (r.q.answer_id) await api('PUT', `/api/answers/${r.q.answer_id}`, { answer: Array.isArray(value) ? value.join('; ') : value });
+          const [frameId, idx] = r.q.key.split(':').map(Number);
+          const fillValue = r.q.type === 'checkbox' ? (value === 'Yes' ? 'true' : null) : value;
+          if (fillValue === null || await send({ type: 'frames.fill', frameId, idx, value: { value: fillValue } })) { r.row.remove(); done++; }
+        }
+      } catch (e) { note('err', e.message); }
+      go.disabled = false;
+      if (!list.children.length) box.replaceWith(Object.assign(document.createElement('div'), { className: 'note ok', textContent: `Saved and filled ${done} answer${done === 1 ? '' : 's'}. Review the form, then submit it yourself.` }));
+      else if (done) box.querySelector('p').textContent = `Saved and filled ${done}. The rest still need an answer, or could not be filled on the form.`;
+    };
   }
 
   async function run(plan, fn) {

@@ -1,8 +1,11 @@
-from fastapi import FastAPI
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse
 
 from .db import init_db
-from .routers import applications, core
+from .routers import applications, core, job_links
 
 app = FastAPI(title="Bid Assistant API")
 app.add_middleware(
@@ -14,6 +17,25 @@ app.add_middleware(
 )
 app.include_router(core.router)
 app.include_router(applications.router)
+app.include_router(job_links.router)
+
+# The web dashboard (dashboard/), once built with `npm run build`, is served at /dashboard/.
+DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard" / "dist"
+
+
+@app.get("/", include_in_schema=False)
+def root():
+    return RedirectResponse("/dashboard/")
+
+
+@app.get("/dashboard/{path:path}", include_in_schema=False)
+def dashboard(path: str = ""):
+    if not (DASHBOARD / "index.html").exists():
+        raise HTTPException(404, "The web dashboard is not built: run `npm run build` in the dashboard folder.")
+    file = (DASHBOARD / path).resolve()
+    if path and file.is_file() and file.is_relative_to(DASHBOARD.resolve()):
+        return FileResponse(file)
+    return FileResponse(DASHBOARD / "index.html")  # client-side routes
 
 
 @app.on_event("startup")

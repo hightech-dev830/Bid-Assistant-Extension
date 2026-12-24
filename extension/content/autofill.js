@@ -52,6 +52,8 @@
     let node = els[0].parentElement;
     while (node && !els.every((e) => node.contains(e))) node = node.parentElement;
     for (let i = 0; i < 4 && node; i++, node = node.parentElement) {
+      // A container that also holds another question would merge two questions into one label.
+      if ([...node.querySelectorAll('input:not([type=hidden]), textarea, select')].some((c) => !els.includes(c))) break;
       let text = clean(node.textContent);
       for (const o of optionTexts) text = text.replace(o, ' ');
       text = clean(text);
@@ -77,7 +79,8 @@
       }
       if (type === 'radio' || type === 'checkbox') {
         if (!visible(el) && !visible(el.parentElement || el)) continue;
-        const key = type + ':' + (el.name || el.id || Math.random());
+        // "skills[0]", "skills[1]"... are one question.
+        const key = type + ':' + ((el.name || '').replace(/\[\d*\]$/, '') || el.id || Math.random());
         if (!groups.has(key)) groups.set(key, { type, els: [] });
         groups.get(key).els.push(el);
         continue;
@@ -89,10 +92,29 @@
         add({ ...base, type: 'select', options, filled: el.selectedIndex > 0 && el.value !== '' }, [el]);
       } else if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') || el.getAttribute('aria-haspopup') === 'listbox') {
         const shown = el.closest('[class*="select" i]')?.querySelector('[class*="single-value" i], [class*="singleValue"]');
-        add({ ...base, type: 'combobox', filled: !!el.value || !!shown }, [el]);
+        add({ ...base, type: 'combobox', options: [], filled: !!el.value || !!shown }, [el]);
       } else {
-        add({ ...base, type: el.tagName === 'TEXTAREA' ? 'textarea' : 'text' }, [el]);
+        // An input with a suggestion list (<datalist>) offers those choices.
+        const listed = el.list ? [...el.list.options].map((o) => clean(o.value || o.textContent)).filter(Boolean) : [];
+        add({ ...base, type: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', ...(listed.length ? { options: listed } : {}) }, [el]);
       }
+    }
+    // Lone checkboxes that each have their own name but sit together under one question (a fieldset or group
+    // with its own question text) are that question's choices. Long labels are separate consents and stay apart.
+    const lone = new Map();
+    for (const [key, g] of groups) {
+      if (g.type !== 'checkbox' || g.els.length !== 1) continue;
+      const box = g.els[0].closest('fieldset, [role="group"]');
+      const asks = box && clean(box.querySelector('legend')?.textContent || box.getAttribute('aria-label') ||
+        (box.getAttribute('aria-labelledby') && document.getElementById(box.getAttribute('aria-labelledby'))?.textContent));
+      if (!asks || optionLabel(g.els[0]).length > 80) continue;
+      if (!lone.has(box)) lone.set(box, []);
+      lone.get(box).push(key);
+    }
+    for (const keys of lone.values()) {
+      if (keys.length < 2) continue;
+      groups.get(keys[0]).els = keys.flatMap((k) => groups.get(k).els);
+      keys.slice(1).forEach((k) => groups.delete(k));
     }
     for (const g of groups.values()) {
       const options = g.els.map(optionLabel);
@@ -155,6 +177,33 @@
     return false;
   }
 
+  // The choices of a dropdown that shows them only when opened (React Select and similar). Search boxes that
+  // fetch suggestions as you type have none until then and are typed into instead.
+  const EMPTY = /^(no (options|results|matches)|loading|searching|type to search)/i;
+  function listOf(el) {
+    const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const list = id && document.getElementById(id);
+    const opts = list ? [...list.querySelectorAll('[role="option"]')] : [...document.querySelectorAll('[role="option"], [class*="option" i][id*="option" i]')].filter(visible);
+    return opts.map((o) => clean(o.textContent)).filter((t) => t && !EMPTY.test(t));
+  }
+  async function options(idx) {
+    const item = scanned[idx];
+    if (!item || item.type !== 'combobox') return [];
+    const el = item.els[0];
+    const key = (k) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }));
+    el.focus();
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    let found = [];
+    for (let i = 0; i < 10 && !found.length; i++) {
+      if (i === 3) key('ArrowDown');
+      await sleep(120);
+      found = listOf(el);
+    }
+    key('Escape');
+    el.blur();
+    return [...new Set(found)].slice(0, 200);
+  }
+
   function attachFile(el, file) {
     const bytes = Uint8Array.from(atob(file.b64), (c) => c.charCodeAt(0));
     const dt = new DataTransfer();
@@ -175,12 +224,12 @@
       let ok = false;
       try {
         if (v.file) ok = attachFile(el, v.file);
-        else if (item.type === 'text' || item.type === 'textarea') ok = await fillText(el, v.value);
+        else if (item.type === 'text' || item.type === 'textarea') ok = await fillText(el, String(v.value));
         else if (item.type === 'select') {
           const opt = [...el.options].find((o) => same(o.textContent, v.value));
           if (opt) { setValue(el, opt.value); ok = true; }
         } else if (item.type === 'checkbox-group') {
-          for (const want of v.value.split('; ')) {
+          for (const want of Array.isArray(v.value) ? v.value : [v.value]) {
             const box = item.els.find((e) => same(optionLabel(e), want));
             if (box) { if (!box.checked) box.click(); ok = true; }
           }
@@ -195,5 +244,5 @@
     return done;
   }
 
-  globalThis.__bidAssist = { scan, fill };
+  globalThis.__bidAssist = { scan, fill, options };
 })();

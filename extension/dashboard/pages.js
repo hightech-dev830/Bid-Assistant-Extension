@@ -403,6 +403,10 @@ async function settingsPage() {
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
       ${field('Username', input('id="proxyUser" autocomplete="off" placeholder="Optional"', s.proxy_username), 6)}${field('Password', input('id="proxyPass" autocomplete="new-password" placeholder="Optional"', s.proxy_password, 'password'), 6)}
       <div class="s12"><button class="btn soft" id="proxyTest">Save and test connection</button></div></div></div>
+    <div class="set"><div><h2>Job fetching</h2><p class="sub">How job-link-fetching/job_fetcher.py collects job links from company job sites (Greenhouse, Lever, Ashby, ...) and job boards (Remote OK, Remotive, ...). The interval applies to the running script within a minute, the rest at its next run.</p></div><div class="g">
+      ${field('Fetch jobs every (minutes)', input('id="jobMinutes" min="5" max="10080"', s.job_fetch_minutes, 'number'), 6, 'At least 5 minutes')}
+      ${field('Jobs kept per company', input('id="jobPerCompany" min="1" max="500"', s.job_fetch_per_company, 'number'), 6, 'The newest ones; older ones are replaced')}
+      <label class="tick s12"><input type="checkbox" class="sw" id="jobProxy" ${s.job_fetch_use_proxy ? 'checked' : ''}>Use the proxy above for job sites that block this network</label></div></div>
     <div class="set"><div><h2>Hotkeys</h2><p class="sub">Work on any job page, also while typing in an application form. Click a box and press the new keys; Backspace turns one off. Saved in this browser at once.</p></div><div class="g" id="hotkeys"></div></div>
     <div class="acts"><button class="btn" id="save">Save settings</button></div></div>
     <div class="panel db"><div class="set"><div><h2>Database</h2><p class="sub">Changing this reconnects the backend. Data is not copied between databases.</p>${health.db_ok ? `<div class="ok">${icon('check')}Connected</div>` : ''}</div>
@@ -452,6 +456,9 @@ async function settingsPage() {
     await chrome.storage.local.set({ apiBase: session.apiBase });
     await setActiveProfile(Number($('#active').value) || null);
     Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), claude_provider: provider, ...proxyValues(), deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6),
+      job_fetch_minutes: Math.max(5, Number($('#jobMinutes').value) || 60),
+      job_fetch_per_company: Math.max(1, Math.round(Number($('#jobPerCompany').value)) || 5),
+      job_fetch_use_proxy: $('#jobProxy').checked,
       [PROVIDERS[provider][1]]: $('#model').value, ...(provider === 'api' ? { claude_effort: $('#effort').value } : {}) }));
     toast('Settings saved');
     drawAi();

@@ -146,60 +146,75 @@
     }
     return scope;
   }
-  // File cards show the name, often cut short with "...", so the start of the name is enough. The typed
-  // text is left out: it mentions deepseek-prompt.txt itself.
+  // File cards show the name, often cut short with "...", so the start of the name is enough. Left out: the
+  // message box itself (its text mentions deepseek-prompt.txt) and sidebar links (chat titles).
   const stem = (name) => name.replace(/\.[^.]+$/, '').toLowerCase().slice(0, 12);
-  function missingFiles(editor, files) {
-    const scope = editScope(editor), parts = [];
-    const walk = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-    for (let n; (n = walk.nextNode());) if (!editor.contains(n)) parts.push(n.nodeValue);
-    for (const el of all('[title]', scope)) if (!editor.contains(el)) parts.push(el.title);
-    const shown = parts.join(' ').toLowerCase();
-    return files.filter((f) => !shown.includes(stem(f.name)));
+  function shownText(root, editor) {
+    const skip = (n) => editor.contains(n) || !!(n.parentElement || n).closest('a, nav');
+    const parts = [];
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) if (!skip(n)) parts.push(n.nodeValue);
+    for (const el of all('[title]', root)) if (!skip(el)) parts.push(el.title);
+    return parts.join('\n').toLowerCase();
   }
-  // Put back only the files that are gone: by the edit box's own file picker, else by paste, else by drop.
-  async function reattach(editor, files) {
+  const times = (text, part) => text.split(part).length - 1;
+
+  // Attach whichever of `files` lost() reports missing: by the file picker, else by paste, else by drop,
+  // checking after each try so no file is attached twice.
+  async function attachMissing(editor, lost, picker, failure) {
     const ways = [
-      (lost) => {
-        const picker = all('input[type="file"]', editScope(editor)).pop();
-        if (!picker) return false;
-        picker.files = fileData(lost).files;
-        picker.dispatchEvent(new Event('change', { bubbles: true }));
+      (gone) => {
+        const input = picker();
+        if (!input) return false;
+        input.files = fileData(gone).files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
       },
-      (lost) => { editor.focus(); editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: fileData(lost), bubbles: true, cancelable: true })); },
-      (lost) => { const dt = fileData(lost); for (const t of ['dragenter', 'dragover', 'drop']) editor.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })); },
+      (gone) => { editor.focus(); editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: fileData(gone), bubbles: true, cancelable: true })); },
+      (gone) => { const dt = fileData(gone); for (const t of ['dragenter', 'dragover', 'drop']) editor.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })); },
     ];
+    let tried = false;
     for (const way of ways) {
-      const lost = missingFiles(editor, files);
-      if (!lost.length) break;
-      if (way(lost) === false) continue;
-      await until(() => !missingFiles(editor, files).length, 5000, 250);
+      const gone = lost();
+      if (!gone.length) break;
+      if (way(gone) === false) continue;
+      tried = true;
+      await until(() => !lost().length, 8000, 250);
     }
-    if (missingFiles(editor, files).length) throw new Error('DeepSeek dropped the attached files from the edited message and they could not be re-attached.');
-    await sleep(6000); // DeepSeek refuses to send until it has processed the files
+    if (lost().length) throw new Error(failure);
+    if (tried) await sleep(6000); // DeepSeek refuses to send until it has processed the files
   }
 
-  // Only the job text is replaced: the prompt file and the initial resume stay on the message.
+  // Only the job text is replaced: the prompt file and the initial resume stay on the message, and any that
+  // DeepSeek dropped are attached again before sending.
   async function sendEdit(task) {
     const editor = await openEditor();
     const files = task.files || [];
     await sleep(400); // the file cards are drawn just after the box
     setText(editor, task.message);
     await sleep(500);
-    if (files.length && missingFiles(editor, files).length) await reattach(editor, files);
+    const lost = () => { const shown = shownText(editScope(editor), editor); return files.filter((f) => !shown.includes(stem(f.name))); };
+    await attachMissing(editor, lost, () => all('input[type="file"]', editScope(editor)).pop(),
+      'DeepSeek dropped the attached files from the edited message and they could not be re-attached.');
     let button = null;
     for (let scope = editor.parentElement, i = 0; i < 6 && scope && !button; i++, scope = scope.parentElement) button = byText(/^(send|发送)$/i, scope);
     if (button) press(button); else enter(editor);
     if (!(await until(() => !editor.isConnected || !visible(editor), 8000))) throw new Error('DeepSeek did not accept the edited message.');
   }
+  // A new chat gets both files; a file counts as attached once its name shows up one more time than before.
   async function sendNew(task) {
     const input = await until(() => editors().pop(), 25000);
     const picker = input && (await until(() => document.querySelector('input[type="file"]'), 5000));
     if (!picker) throw new Error('The DeepSeek message box was not found. Log in at chat.deepseek.com first.');
-    picker.files = fileData(task.files).files;
-    picker.dispatchEvent(new Event('change', { bubbles: true }));
-    await sleep(6000); // DeepSeek refuses to send until it has processed the files
+    const files = task.files || [], before = shownText(document.body, input);
+    const base = files.map((f) => times(before, stem(f.name)));
+    const lost = () => { const shown = shownText(document.body, input); return files.filter((f, i) => times(shown, stem(f.name)) <= base[i]); };
+    await attachMissing(input, lost, () => document.querySelector('input[type="file"]'),
+      'The prompt file and initial resume could not be attached to the new DeepSeek chat.');
     setText(input, task.message);
+    await sleep(300);
+    // Typing must not have removed a file card.
+    await attachMissing(input, lost, () => document.querySelector('input[type="file"]'),
+      'The prompt file and initial resume could not be attached to the new DeepSeek chat.');
     for (let i = 0; i < 6 && !inChat(); i++) {
       await sleep(500);
       if (textOf(input)) enter(input);

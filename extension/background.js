@@ -34,12 +34,47 @@ async function inFrames(tabId, frameIds, func, args) {
   return results.map((r) => ({ frameId: r.frameId, result: r.result }));
 }
 
-// Panel fonts, sent as data so the font files need not be exposed to web pages.
-async function font(name) {
-  const bytes = new Uint8Array(await (await fetch(chrome.runtime.getURL(`fonts/${name}-latin-wght-normal.woff2`))).arrayBuffer());
+function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
   let text = '';
   for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(text);
+}
+// Panel fonts, sent as data so the font files need not be exposed to web pages.
+async function font(name) {
+  return toBase64(await (await fetch(chrome.runtime.getURL(`fonts/${name}-latin-wght-normal.woff2`))).arrayBuffer());
+}
+
+// Full-page picture of a job posting: the page scrolls itself (main.js) and asks for one picture of the
+// visible part per position; the pictures are then joined into one JPEG.
+const shots = new Map(); // tabId -> data URLs
+async function captureShot(sender) {
+  const tab = await chrome.tabs.get(sender.tab.id);
+  if (!tab.active) return false; // only the visible tab of a window can be captured
+  for (let i = 0; i < 3; i++) {
+    try {
+      shots.get(tab.id).push(await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }));
+      return true;
+    } catch (e) { await new Promise((r) => setTimeout(r, 700)); } // two captures a second at most
+  }
+  return false;
+}
+async function stitchShots({ parts, box, viewWidth }, sender) {
+  const urls = shots.get(sender.tab.id) || [];
+  shots.delete(sender.tab.id);
+  if (!urls.length || urls.length !== parts.length) return null;
+  const images = await Promise.all(urls.map(async (u) => createImageBitmap(await (await fetch(u)).blob())));
+  const k = images[0].width / viewWidth; // screen pixels per page pixel
+  const height = parts[parts.length - 1] + box.h;
+  const scale = Math.min(1, 16000 / (height * k)); // keep very long pages within what a canvas can hold
+  const canvas = new OffscreenCanvas(Math.round(box.w * k * scale), Math.round(height * k * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  parts.forEach((top, i) => ctx.drawImage(images[i], box.x * k, box.y * k, box.w * k, box.h * k,
+    0, Math.round(top * k * scale), Math.round(box.w * k * scale), Math.round(box.h * k * scale)));
+  const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
+  return toBase64(await blob.arrayBuffer());
 }
 
 // Give the DeepSeek tab a task. The open DeepSeek tab is used as it is, never reloaded or navigated here:
@@ -66,6 +101,14 @@ const handlers = {
   // A hotkey pressed in any frame of a page: the panel lives in its top frame.
   hotkey: (m, sender) => chrome.tabs.sendMessage(sender.tab.id, { type: 'panel.hotkey', action: m.action }, { frameId: 0 }).catch(() => false),
   font: (m) => font(m.name),
+  'capture.begin': (m, sender) => { shots.set(sender.tab.id, []); return true; },
+  'capture.shot': (m, sender) => captureShot(sender),
+  'capture.stitch': stitchShots,
+  // Options of a dropdown that lists them only once it is opened.
+  'frames.options': async (m, sender) => {
+    const [res] = await inFrames(sender.tab.id, [m.frameId], (idx) => globalThis.__bidAssist.options(idx), [m.idx]);
+    return (res && Array.isArray(res.result)) ? res.result : [];
+  },
   api: (m) => api(m.method, m.path, m.body),
   openDashboard: (m) => openDashboard(m.hash),
   // Scan every frame of the sender's tab (application forms often sit in iframes).

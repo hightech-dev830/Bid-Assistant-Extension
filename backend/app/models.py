@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, LargeBinary,
-                        String, Text)
+                        String, Text, UniqueConstraint)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -120,3 +120,26 @@ class Answer(Base):
     category: Mapped[str | None] = mapped_column(String(40), default="", nullable=True)
     hits: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class JobLinkBid(Base):
+    """Bid status of a job fetched by job-link-fetching (table fetched_jobs, owned by the fetcher).
+    Keyed by the job's source (greenhouse, lever, remoteok, ...) and its id there, which stay the same
+    when the fetcher saves the job again. The fetcher keeps a job that has a status other than "new"
+    instead of replacing it."""
+    __tablename__ = "job_link_bids"
+    __table_args__ = (UniqueConstraint("user_id", "source", "job_id", name="uq_job_link_bids_user_source_job"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    source: Mapped[str] = mapped_column(String(40), index=True)  # fetched_jobs.source
+    job_id: Mapped[str] = mapped_column(String(200))             # fetched_jobs.job_id
+    board: Mapped[str] = mapped_column(String(120), default="")
+    # new | bidding | applied | interview | offer | rejected | skipped
+    status: Mapped[str] = mapped_column(String(20), default="new", index=True)
+    # manual: set on the web dashboard | extension: follows the extension's application
+    status_source: Mapped[str] = mapped_column(String(20), default="manual")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    application_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # latest extension application
+    status_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

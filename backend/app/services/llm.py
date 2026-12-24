@@ -237,3 +237,33 @@ def tailor(profile, job_text: str, draft: dict, settings: dict, checkpoint) -> t
                 return resume, cover
         user = base + f"\n\nYour previous reply could not be used: {problem} Reply with the complete JSON object only."
     raise LLMError(f"The final model did not return a usable resume: {problem}")
+
+
+# ---- application questions -----------------------------------------------------------
+QUESTIONS_PROMPT = """You answer job application form questions for the candidate whose resume is given, for the job described.
+
+Answer only questions about the candidate's work experience, skills, technologies, tools, methods, projects, domain knowledge or technical ability. Give null for every other question: personal or contact details, work authorization, visas or sponsorship, salary, availability or start date, location, relocation or travel, demographic or other voluntary survey questions, consent or agreements, referrals, how they heard about the job.
+
+Rules:
+- Use only facts in the resume. Never invent employers, job titles, dates, degrees, certifications, numbers or tools.
+- Years of experience with something: work it out from the dates of the resume roles that show it, as a whole number.
+- Yes/no about experience: "Yes" when the resume shows it, otherwise "No".
+- Type "select": exactly one of the listed options, copied word for word. Type "multiselect": a JSON list of the listed options that apply, copied word for word.
+- Type "number": digits only.
+- Type "text": one short, direct line.
+- Type "textarea": 2 to 4 clear sentences in the first person, specific to this job and backed by the resume. No markdown, no greeting, no sign-off.
+- Answer each question on its own, exactly as asked: one answer per id.
+
+Reply with one JSON object only, with every id given: {"answers": {"<id>": <answer or null>}}"""
+
+
+def answer_questions(resume: dict, job_text: str, questions: list[dict], settings: dict) -> dict:
+    """{id: answer} for form questions about experience and skills; other questions come back as None."""
+    user = (f"RESUME JSON:\n<resume>\n{json.dumps(resume, ensure_ascii=False, indent=1)}\n</resume>\n\n"
+            f"JOB DESCRIPTION:\n<job>\n{job_text}\n</job>\n\n"
+            f"QUESTIONS:\n{json.dumps(questions, ensure_ascii=False, indent=1)}")
+    reply = extract_json(call(QUESTIONS_PROMPT, user, settings))
+    answers = reply.get("answers") if isinstance(reply, dict) else None
+    if not isinstance(answers, dict):
+        raise LLMError("The AI did not answer the questions in JSON.")
+    return {str(k): v for k, v in answers.items()}

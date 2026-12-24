@@ -1,0 +1,262 @@
+# Ashby companies, one per line: "token  # Company Name" (the token is the part after jobs.ashbyhq.com/).
+# # starts a comment. Each company is listed once; delete a line to stop fetching it.
+10xteam                               # 10x Team
+1password                             # 1Password
+1x                                    # 1X
+42dot                                 # 42dot
+abridge                               # Abridge
+acorns                                # Acorns
+adapt                                 # Adapt API
+fira-health                           # Adaptive Home Health
+airapps                               # Air Apps
+airwallex                             # Airwallex
+alan                                  # Alan
+alchemy                               # Alchemy
+aleph                                 # Aleph
+allarahealth                          # Allara
+alpacahealth                          # Alpaca Health
+amplitude                             # Amplitude
+angi                                  # Angi
+anyone-ai                             # Anyone AI
+anyscale                              # Anyscale
+apex-technology-inc                   # Apex Technology, Inc.
+apollo                                # Apollo
+appfolio                              # AppFolio Inc
+applied                               # Applied Intuition
+assembledhq                           # Assembled
+astera                                # Astera Institute
+atomic                                # Atomic
+attio                                 # Attio
+august                                # August
+barnes                                # Barnes & Thornburg LLP
+base-power                            # Base Power Company
+baseten                               # Baseten
+benchling                             # Benchling
+benevity                              # Benevity
+bettercloud                           # BetterCloud, Inc.
+bjakcareer                            # BJAK
+bland                                 # Bland
+braintrust                            # Braintrust
+brightwheel                           # brightwheel
+brooklinen                            # Brooklinen
+cambly                                # Cambly
+capsule                               # Capsule
+cartesia                              # Cartesia
+cerebras                              # Cerebras Systems
+runway                                # cfo.ai
+checkout.com                          # Checkout.com
+circle                                # Circle
+clearco                               # Clearco
+clera                                 # Clera
+clickhouse                            # ClickHouse
+clickup                               # ClickUp
+cognition                             # Cognition
+cohere                                # Cohere
+commure                               # Commure
+consensys                             # Consensys
+crusoe                                # Crusoe
+current-advisors                      # Current
+d-matrix                              # d
+dandy                                 # Dandy
+dave                                  # Dave
+decagon                               # Decagon
+deepgram                              # Deepgram
+deepl                                 # DeepL
+deliveroo                             # Deliveroo
+docker                                # Docker
+doctolib                              # Doctolib
+drata                                 # Drata
+drivewealth                           # DriveWealth
+eightsleep                            # Eight Sleep
+elevenlabs                            # ElevenLabs
+eliseai                               # EliseAI
+enpal                                 # Enpal
+envoy                                 # Envoy
+etched                                # Etched
+expensify                             # expensify
+fathom                                # Fathom
+finni-health                          # Finni Health
+fireworks                             # Fireworks
+flex                                  # Flex
+flock                                 # Flock
+fluidstack                            # Fluidstack
+formenergy                            # formenergy
+found                                 # Found
+fullstory                             # Fullstory
+gecko-robotics                        # Gecko Robotics
+goodrx                                # goodrx
+gorgias                               # Gorgias
+guild                                 # Guild.ai
+hadrian-automation                    # Hadrian Automation
+halter                                # Halter
+handshake                             # Handshake
+harmattan-ai                          # Harmattan AI
+harvey                                # Harvey
+headway                               # Headway
+hex                                   # Hex
+hightouch                             # Hightouch
+hims-and-hers                         # Hims & Hers
+hirehangar                            # Hire Hangar
+homebase                              # Homebase
+hopper                                # Hopper
+horizon3ai                            # Horizon3
+hyperscience                          # Hyperscience
+iceye                                 # ICEYE
+improbable                            # Improbable
+impulse                               # Impulse Labs
+incident                              # incident.io
+insitro                               # insitro
+iterable                              # Iterable
+jane                                  # Jane
+jobber                                # Jobber
+kalshi                                # Kalshi
+kong                                  # Kong
+lambda                                # Lambda
+langchain                             # LangChain
+legionhealth                          # Legion Health
+legora                                # Legora
+leland                                # Leland
+lightning                             # Lightning Labs
+lightspeed                            # Lightspeed
+lightspeedhq                          # Lightspeed Commerce, Inc.
+lilt-production                       # LILT (Production)
+linear                                # Linear
+livekit                               # LiveKit
+loula                                 # Loula
+lumilens                              # Lumilens
+luminai                               # Luminai
+lunar                                 # Lunar
+madhive                               # Madhive
+magic                                 # Magic
+maintainx                             # MaintainX (An Autodesk Company)
+mapbox                                # Mapbox
+marianaminerals                       # Mariana Minerals
+maven                                 # Maven
+mercor                                # Mercor
+mistral.ai                            # Mistral
+modal                                 # Modal
+monday.com                            # monday.com
+mosaic                                # Mosaic
+multiverse                            # Multiverse
+mux                                   # Mux
+narrative                             # Narrative
+neko-health                           # Neko Health
+neon                                  # Neon
+neura-robotics-gmbh                   # Neura Robotics
+nomic                                 # nomic
+nord-security                         # Nord Security
+notable                               # Notable
+notion                                # Notion
+nubank                                # Nubank
+numeric                               # Numeric
+nuna                                  # Nuna
+ollama                                # Ollama
+openai                                # OpenAI
+opengov                               # OpenGov
+opensea                               # OpenSea
+orca                                  # Orca
+orchard                               # Orchard Robotics
+outschool                             # Outschool
+outset                                # Outset
+overjet                               # Overjet
+pandadoc                              # PandaDoc
+patreon                               # Patreon
+paxos                                 # Paxos
+pear-vc                               # Pear VC
+pennylane                             # Pennylane SAS
+perk                                  # Perk
+perplexity                            # Perplexity
+persona                               # Persona
+phantom                               # Phantom
+physicalintelligence                  # Physical Intelligence
+pika                                  # Pika
+pinecone                              # Pinecone
+pivotal                               # Pivotal Research
+plaid                                 # Plaid
+polymarket                            # Polymarket
+pomelo-care                           # Pomelo Care
+poolside                              # Poolside
+poshmark                              # Poshmark
+prefect                               # Prefect
+preply                                # Preply
+primer                                # Primer
+pure                                  # Pure
+quantcast                             # Quantcast
+quora                                 # Quora
+radiant                               # Radiant
+radiant-industries                    # Radiant Industries
+ramp                                  # Ramp
+rasa                                  # Rasa
+redis                                 # Redis
+rehire                                # Rehire
+reka                                  # Reka
+render                                # Render
+renuity                               # Renuity
+replit                                # Replit
+rescale                               # Rescale
+reteam                                # Reteam
+rime                                  # Rime Labs
+rivianvw.tech                         # Rivian and Volkswagen Group Technologies
+roadsurfer.com                        # Roadsurfer
+rogo                                  # Rogo
+rothys                                # Rothy's
+sailorhealth                          # Sailor Health
+sardine                               # Sardine
+saronic                               # saronic
+secureframe                           # Secureframe
+semgrep                               # Semgrep
+sentry                                # Sentry
+sesame                                # Sesame
+shield                                # Shield
+sierra                                # Sierra
+sift                                  # Sift
+sisense                               # Sisense
+skydio                                # Skydio
+skyflow                               # skyflow
+snapdocs                              # Snapdocs
+snowflake                             # Snowflake
+snyk                                  # Snyk
+socure                                # Socure
+solanalabs                            # Solana Labs
+sondermind                            # SonderMind
+speak                                 # Speak
+speechmatics                          # Speechmatics
+deaa6ad2-d184-436b-b69e-17f761da1d94  # Spring Health
+strava                                # Strava
+substack                              # Substack
+suno                                  # Suno
+supabase                              # Supabase
+supercell                             # supercell
+synthesia                             # Synthesia
+tabs                                  # Tabs
+talkiatry                             # Talkiatry
+tavus                                 # Tavus
+temporal                              # Temporal Technologies
+teya                                  # Teya
+thatgamecompany                       # thatgamecompany
+the-exploration-company               # The Exploration Company
+voleon                                # The Voleon Group
+thumbtack                             # Thumbtack
+tonal                                 # Tonal
+trm-labs                              # TRM Labs
+true-talent-solutions-partners        # True Talent Solutions Partners
+uipath                                # UiPath
+uniswap                               # Uniswap Labs
+unit                                  # Unit
+unstructured                          # Unstructured Technologies Inc.
+upgrade                               # Upgrade
+vanta                                 # Vanta
+voodoo                                # Voodoo
+wayve                                 # Wayve
+wealthsimple                          # Wealthsimple Technologies
+weave                                 # Weave
+weaviate                              # Weaviate
+webflow                               # Webflow
+wheel                                 # Wheel
+whoop                                 # Whoop
+wonderful                             # Wonderful
+writer                                # WRITER
+xero                                  # Xero
+zapier                                # Zapier
+zilliz                                # Zilliz
+zip                                   # Zip

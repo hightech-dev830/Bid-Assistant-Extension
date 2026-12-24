@@ -7,6 +7,7 @@ from sqlalchemy.orm import sessionmaker
 
 from . import config
 from .models import Answer, Application, Base, Profile, User
+from .services.job_links import migrate_bids
 
 _state = {"engine": None, "Session": None, "error": "Database not initialised"}
 
@@ -67,6 +68,7 @@ def init_db() -> str | None:
         engine = create_engine(config.db_url(cfg), pool_pre_ping=True)
         Base.metadata.create_all(engine)
         _add_missing_columns(engine)
+        migrate_bids(engine)
         Session = sessionmaker(engine, expire_on_commit=False)
         _seed(Session)
         _state.update(engine=engine, Session=Session, error=None)

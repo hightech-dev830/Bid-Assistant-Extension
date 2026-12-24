@@ -502,13 +502,22 @@ def docx_to_pdf(docx_path: Path, pdf_path: Path) -> None:
         produced.replace(pdf_path)
 
 
-def build_pack(*, save_dir: str, profile_name: str, info: dict, job: dict, resume: dict,
-               cover_letter: str, template: str | None = None) -> dict:
-    """Write the full application pack and return {output_dir, resume_name, files, warnings}."""
+SCREENSHOT = "job_screenshot.jpg"
+
+
+def pack_folder(save_dir: str, profile_name: str, job: dict) -> Path:
+    """The folder an application's files go to: <save dir>/<profile>/<date>_<company>_<title>."""
     if not save_dir:
         raise RuntimeError("Set the save directory in Settings first.")
-    folder = Path(save_dir) / safe_name(profile_name) / (
+    return Path(save_dir) / safe_name(profile_name) / (
         f"{date.today().isoformat()}_{safe_name(job.get('company'), 40)}_{safe_name(job.get('title'), 50)}")
+
+
+def build_pack(*, save_dir: str, profile_name: str, info: dict, job: dict, resume: dict,
+               cover_letter: str, template: str | None = None, folder: str | None = None) -> dict:
+    """Write the full application pack and return {output_dir, resume_name, files, warnings}.
+    `folder`: the application's folder when one was already made (the job page picture is saved first)."""
+    folder = Path(folder) if folder else pack_folder(save_dir, profile_name, job)
     folder.mkdir(parents=True, exist_ok=True)
     person = safe_name(f"{info.get('first_name', '')} {info.get('last_name', '')}".strip() or profile_name)
     files = {
@@ -534,5 +543,7 @@ def build_pack(*, save_dir: str, profile_name: str, info: dict, job: dict, resum
         f"Location: {job.get('location', '')}\nSalary: {job.get('salary', '')}\n"
         f"Remote: {job.get('is_remote')}\nSource: {job.get('source', '')}\n\n"
         f"--- Job description ---\n{job.get('description', '')}\n", encoding="utf-8")
+    if (folder / SCREENSHOT).is_file():
+        files["jd_screenshot"] = folder / SCREENSHOT
     return {"output_dir": str(folder), "resume_name": files["resume_docx"].name,
             "files": {k: str(v) for k, v in files.items()}, "warnings": warnings}

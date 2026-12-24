@@ -1,0 +1,95 @@
+# Recruitee companies, one per line: "token  # Company Name" (the token is the part before .recruitee.com).
+# # starts a comment. Each company is listed once; delete a line to stop fetching it.
+60secondstonapoli               # 60 seconds to napoli Holding GmbH
+cloval                          # ABC Formation Continue
+agenturfuerhaushaltshilfe       # Agentur für Haushaltshilfe GmbH
+aikidosecurity                  # Aikido Security
+amsta                           # Amsta
+deintraumjobwartet              # ANGEHEUERT GmbH
+anteagroup                      # Antea Group
+jetztjob                        # Aramaz Digital
+arsipa                          # Arsipa GmbH
+bakertilly                      # Baker Tilly (Netherlands) B.V.
+ballastnedam                    # Ballast Nedam
+basgroup                        # BAS Group
+beezpro                         # Bee'z Pro
+bidfood                         # Bidfood
+bikeshift                       # Bikeshift
+boggimilano                     # Boggi Milano
+boulangerieange                 # Boulangerie Ange
+bunq                            # bunq
+baeckergoertz                   # Bäcker Görtz GmbH
+caritasgesundheitberlinggmbh    # Caritas Gesundheit Berlin gGmbH
+chg                             # Castellucci Hospitality Group
+cbsconsulting                   # cbs Corporate Business Solutions GmbH
+cello1                          # Cello
+ascor                           # CFA ASCOR ESPACE CONCOURS
+conclusion                      # Conclusion Services B.V.
+cordaan                         # Cordaan
+cordesconsulting                # Cordes Consulting GmbH
+crowefoederer                   # Crowe
+dckgroup                        # DCK Group
+decircletalentpartner           # deCircle
+diegrenze                       # Die Grenze BV
+duravermeer                     # Dura Vermeer
+humanispartners                 # E-Consullting RH
+devfinders                      # Emplyfy
+eworgmbh                        # EWOR GmbH
+feenstra                        # Feenstra
+ferm                            # Ferm
+werkenbijfivoor                 # Fivoor
+fridayrecruitment               # Friday Recruitment
+ggzbreburg                      # GGz Breburg
+ggzoostbrabant                  # GGZ Oost Brabant
+rivierduinen                    # GGZ Rivierduinen
+huaweicanada                    # Huawei Technologies Canada Co., Ltd.
+hudsonmanpower                  # Hudson Manpower
+hypertricsgmbh                  # Hypertrics GmbH
+iodigital                       # iO
+kenniscentrumsociaaldomein      # Kenniscentrum Sociaal Domein
+collins                         # KFC Nederland (CFE)
+kwskarriere                     # Kieler Wach- und Sicherheitsgesellschaft mbH & Co. KG
+kodland                         # Kodland
+easyapplyrekluti                # Kruger NearShore LLC - Rekluti
+kuonitumlare                    # Kuoni Tumlare
+kws                             # KWS Infra
+nozrecrute                      # L'Univers NOZ
+lenskartcareers                 # Lenskart
+edenhotels                      # Leonardo Hotels
+madsacklogistik                 # Lokalboten
+louwman                         # Louwman Group
+lumc11                          # LUMC 1
+maximizd1                       # Maximizd
+miepbv                          # Miep B.V.
+mooremkw                        # Moore MKW
+nordostseeautomobile            # Nord-Ostsee Automobile
+otovo                           # Otovo
+phw                             # PHW-Gruppe
+pmpg                            # PMPG
+polytalentgmbh                  # PolyTALENT GmbH
+rittervongralgmbh               # Ritter von Gral GmbH
+rebootmonkey                    # RM Staffing B.V.
+esallia                         # SAS ESALLIA
+liberkeys                       # SAS LIBERKEYS SAS
+silverein                       # Silverein
+sparcareers                     # SPAR
+sterkinmatches                  # Sterk in Matches B.V.
+ggzingeest                      # Stichting GGZ inGeest
+tabmed                          # Tab med GmbH
+tabelpersonal                   # Tabel Personalberatung GmbH
+techbizglobal                   # TechBiz Global GmbH
+tether                          # Tether Operations Limited
+theentouragegroup               # THE ENTOURAGE GROUP
+tgs                             # TransPerfect
+valleifinancegroup              # Vallei Finance Group
+vanmossel                       # Van Mossel Automotive Group Netherlands B.V.
+vdkgroep                        # VDK Groep B.V.
+vebegofacilityservices3         # Vebego Facility Services Germany
+werkenbijvigogroep              # VIGO groep
+vionfoodgroup                   # Vion Food Group
+vluchtelingenwerkvrijwilligers  # VluchtelingenWerk | Vrijwilligers
+voortman                        # Voortman Steel Machinery
+wibra                           # Wibra
+wwd                             # WWD Dienstleistung GmbH
+xiaorestaurant                  # XIAO Beteiligungsgesellschaft mbH
+yellowstone                     # Yellowstone Local

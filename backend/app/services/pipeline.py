@@ -79,7 +79,7 @@ def _run(app_id: int, ctl: Control) -> None:
             db.commit()
             pack = docgen.build_pack(save_dir=settings.get("save_dir") or "", profile_name=profile.name, info=profile.info or {},
                                      job=job_dict(app.job), resume=resume, cover_letter=cover,
-                                     template=profile.resume_template)
+                                     template=profile.resume_template, folder=app.output_dir or None)
             ctl.checkpoint()
             app.output_dir, app.resume_name, app.files = pack["output_dir"], pack["resume_name"], pack["files"]
             app.status, app.stage, app.error = "generated", "done", "; ".join(pack["warnings"])

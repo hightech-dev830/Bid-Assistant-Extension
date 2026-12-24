@@ -1,0 +1,51 @@
+# Bid Assistant web dashboard
+
+React + Vite + TypeScript app to manage the job links fetched by `job-link-fetching/` and their bid status.
+It talks to the backend's API (`backend/`), which reads the same PostgreSQL database.
+
+Sign in with a backend user (the same account as the extension).
+
+## Run
+
+The backend must be running (`backend\run.bat`, port 8765). Restart it after updating, so it has the new
+`/api/job-links` routes and creates the `job_link_bids` table.
+
+- **Everyday use:** run `build.bat` once (and after each change), then open http://127.0.0.1:8765/dashboard/
+  (the backend serves `dist/`).
+- **Development:** `run-dev.bat` (or `npm run dev`), then open http://localhost:5173/dashboard/.
+  Changes reload at once; `/api` is forwarded to the backend (`BACKEND_URL` in `.env.local` changes where).
+
+## Pages
+
+- **Overview**: open / new / unbid job counts, bid pipeline, new jobs per day, work modes, keywords, recent fetch runs.
+- **Job links**: search and filter (job status, work mode, job type, company, keyword, date found, salary),
+  bid-status tabs, inline and bulk bid-status changes, a detail panel with notes, history and the description.
+  Filters are kept in the address bar, so a view can be bookmarked.
+- **Fetch runs**: every run of the fetcher with its counts and errors.
+
+## Bid status
+
+`Not bid → Bidding → Applied → Interview → Offer`, or `Rejected` / `Skipped`. Stored in the `job_link_bids` table,
+keyed by the Greenhouse job id, so it survives the fetcher saving the job again.
+
+- An extension application to a Greenhouse job (its link has the job id) sets the status automatically:
+  started, generated or filled is *Bidding*; applied, interview, offer and rejected carry over.
+  Whichever changed last wins: a status set here after the application's last change is kept.
+- The fetcher keeps every job with a status other than *Not bid*, even when newer jobs would replace it
+  or its company is taken out of companies.txt; it is only marked closed when it leaves the board.
+
+## Layout
+
+```
+src/
+  api/          client.ts (fetch + token), jobLinks.ts (endpoints), queries.ts (React Query hooks), types.ts
+  auth/         AuthContext (login, logout on 401), RequireAuth (route guard)
+  components/   Layout, Drawer, Icon, shared UI (badges, pagination, empty and error states)
+  features/     jobLinks/ (filters, table, detail panel), overview/ (charts)
+  pages/        one file per route
+  lib/          formatting
+  styles/       global.css (tokens shared with the extension)
+```
+
+To add a page: an API function in `api/`, a hook in `api/queries.ts`, a page in `pages/`, a route in `App.tsx`
+and a link in `components/Layout.tsx`. Backend routes for the dashboard are in `backend/app/routers/job_links.py`.

@@ -10,14 +10,16 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import Application, ApplicationEvent, Job, User, now
 from ..security import current_user, get_settings
-from ..services import llm, pipeline
+from ..services import docgen, llm, pipeline
+from ..services.job_links import sync_extension
 from ..services.autofill import match_fields
 from ..services.resume_utils import clean, extract_json, problems
 from .core import own_profile
 
 router = APIRouter(prefix="/api")
-MIME = {"pdf": "application/pdf",
+MIME = {"pdf": "application/pdf", "jpg": "image/jpeg",
         "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+MAX_SCREENSHOT = 40 * 1024 * 1024
 STATUSES = ["started", "generating", "stopped", "generated", "filled", "applied", "interview", "offer", "rejected", "error"]
 
 
@@ -54,6 +56,14 @@ def _require_ready(db: Session, user: User, profile) -> None:
         raise HTTPException(400, "Choose a save folder in Settings first.")
 
 
+def _sync_job_links(db: Session, user: User) -> None:
+    """Show the bid on the web dashboard's job links at once (a failure there must not break the extension)."""
+    try:
+        sync_extension(db, user.id)
+    except Exception:
+        db.rollback()
+
+
 @router.post("/applications/start")
 def start(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Record the job and open an application for it."""
@@ -75,6 +85,7 @@ def start(body: dict = Body(...), user: User = Depends(current_user), db: Sessio
     app = Application(user_id=user.id, profile_id=profile.id, job_id=job.id, mode=body.get("mode") or "auto")
     db.add(app)
     db.commit()
+    _sync_job_links(db, user)
     return {"application": app_out(app),
             "duplicate": {"id": previous.id, "created_at": previous.created_at.isoformat(), "status": previous.status} if previous else None}
 
@@ -117,6 +128,7 @@ def update_application(app_id: int, body: dict = Body(...), user: User = Depends
         if a.status == "applied" and not a.applied_at:
             a.applied_at = now()
     db.commit()
+    _sync_job_links(db, user)
     return app_out(a)
 
 
@@ -139,6 +151,27 @@ def draft_request(app_id: int, user: User = Depends(current_user), db: Session =
     return {"files": files, "version": hashlib.sha1("".join(f.get("text") or f["b64"] for f in files).encode()).hexdigest(),
             "message": "JOB DESCRIPTION:\n" + pipeline.job_text(a.job) + "\n\nFollow deepseek-prompt.txt, using the attached initial resume. Reply with the JSON object only.",
             "max_edits": int(get_settings(db, user.id)["deepseek_max_edits"] or 6)}
+
+
+@router.post("/applications/{app_id}/screenshot")
+def save_screenshot(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The picture of the job page taken when generation starts, saved in the folder the resume files go to."""
+    a = own_app(db, user, app_id)
+    try:
+        data = base64.b64decode(body.get("b64") or "", validate=True)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "The picture is not valid base64.")
+    if not data.startswith(b"\xff\xd8") or len(data) > MAX_SCREENSHOT:
+        raise HTTPException(400, "The picture must be a JPEG under 40 MB.")
+    folder = Path(a.output_dir) if a.output_dir else \
+        docgen.pack_folder(get_settings(db, user.id)["save_dir"] or "", a.profile.name, pipeline.job_dict(a.job))
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / docgen.SCREENSHOT
+    path.write_bytes(data)
+    a.output_dir = str(folder)
+    a.files = {**(a.files or {}), "jd_screenshot": str(path)}
+    db.commit()
+    return {"path": str(path)}
 
 
 @router.post("/applications/{app_id}/draft")
@@ -188,7 +221,11 @@ def get_file(app_id: int, kind: str, user: User = Depends(current_user), db: Ses
 @router.post("/applications/{app_id}/autofill-match")
 def autofill_match(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     a = own_app(db, user, app_id)
-    result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [])
+    ai = None
+    if a.resume_json:  # experience and technical questions are answered from this job's resume and description
+        settings, job = get_settings(db, user.id), pipeline.job_text(a.job)
+        ai = lambda questions: llm.answer_questions(a.resume_json, job, questions, settings)  # noqa: E731
+    result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [], ai=ai)
     available = set((a.files or {}).keys())
     result["values"] = {k: v for k, v in result["values"].items() if "file" not in v or v["file"] in available}
     return result

@@ -25,6 +25,12 @@ DEFAULT_SETTINGS = {
     "proxy_url": "",                   # http://host:port or socks5://host:port
     "proxy_username": "",
     "proxy_password": "",
+    # job-link-fetching/job_fetcher.py: minutes between runs, newest matching jobs kept per
+    # company (older ones are replaced), and whether sites that block this network are read
+    # through the proxy above.
+    "job_fetch_minutes": 60,
+    "job_fetch_per_company": 5,
+    "job_fetch_use_proxy": False,
 }
 SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "proxy_password")
 

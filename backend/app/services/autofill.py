@@ -73,6 +73,14 @@ AUTOCOMPLETE = {"given-name": "first_name", "family-name": "last_name", "email":
                 "address-line1": "address", "address-level2": "city", "address-level1": "state", "postal-code": "zip", "country-name": "country"}
 
 
+def _profile_field(field: dict) -> bool:
+    """A contact or personal-details field (name, email, links, address...), whether or not the profile has a value."""
+    if AUTOCOMPLETE.get((field.get("autocomplete") or "").strip().lower()):
+        return True
+    label = norm(field.get("label") or field.get("name") or "")
+    return bool(label) and len(label.split()) <= 7 and any(re.search(p, label) for p, _ in PROFILE_RULES)
+
+
 def _profile_value(field: dict, info: dict) -> str:
     key = AUTOCOMPLETE.get((field.get("autocomplete") or "").strip().lower())
     if key and info.get(key):
@@ -121,9 +129,11 @@ def _shape(value: str, source_type: str, field: dict) -> str | None:
     options = field.get("options") or []
     if source_type == "date" and field.get("inputType") != "date" and not options:
         value = date.fromisoformat(value).strftime("%m/%d/%Y")
-    if kind == "checkbox-group":
-        picked = [choose_option(v, options) for v in value.split("; ")]
-        return "; ".join(p for p in picked if p) or None
+    if kind == "checkbox-group":  # a list, so an option that contains "; " is never split
+        picked = [choose_option(v, options) for v in (value if isinstance(value, list) else value.split("; "))]
+        return list(dict.fromkeys(p for p in picked if p)) or None
+    if isinstance(value, list):
+        value = value[0] if value else ""
     if options:
         return choose_option(value, options)
     if kind == "checkbox":
@@ -133,8 +143,28 @@ def _shape(value: str, source_type: str, field: dict) -> str | None:
     return value
 
 
-def match_fields(db: Session, profile: Profile, fields: list[dict], history: list[dict]) -> dict:
-    """`history` is the experience section of the application's generated resume."""
+def _question_type(field: dict) -> str:
+    """How the AI should shape an answer for this control."""
+    kind, options = field.get("type", "text"), field.get("options") or []
+    if kind == "checkbox-group":
+        return "multiselect"
+    if options:
+        return "select"
+    if kind == "textarea":
+        return "textarea"
+    return "number" if field.get("inputType") == "number" else "text"
+
+
+def _unanswered(field: dict, answer_id: int | None) -> dict:
+    """A question left for the person, with the control it has on the form, so the panel can offer the same choices."""
+    return {"key": field["key"], "label": (field.get("label") or "").strip(), "type": field.get("type", "text"),
+            "inputType": field.get("inputType") or "", "options": field.get("options") or [], "answer_id": answer_id}
+
+
+def match_fields(db: Session, profile: Profile, fields: list[dict], history: list[dict], ai=None) -> dict:
+    """`history` is the experience section of the application's generated resume.
+    `ai(questions) -> {key: answer}` answers questions about experience and skills from the resume and the job.
+    Its answers fill this form only: they belong to this job, so they are not saved to the answer bank."""
     info = dict(profile.info or {})
     if history:
         latest = next((j for j in history if is_current(j)), None)
@@ -144,7 +174,7 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
                                    (Answer.profile_id == profile.id) | (Answer.profile_id.is_(None))).all()
     bank.sort(key=lambda a: a.profile_id is None)  # the profile's own answers win ties
     files = sum(f.get("type") == "file" for f in fields)
-    values, unanswered = {}, []
+    values, missing = {}, []
     for field in fields:
         label = (field.get("label") or "").strip()
         if field.get("type") == "file":
@@ -163,13 +193,42 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
         if value:
             values[field["key"]] = {"value": value, "label": label}
         elif label:
-            unanswered.append(label)
-            if not known:
-                options = (field.get("options") or [])[:60]
-                row = Answer(user_id=profile.user_id, profile_id=profile.id, question=label[:1000], question_norm=norm(label), answer="", hits=0,
-                             category="Found on forms", options=options,
-                             field_type=ui_type(field.get("inputType") if field.get("inputType") in ("date", "number") else field.get("type", ""), options))
-                db.add(row)
-                bank.append(row)
+            missing.append((field, best if known else None))
+
+    # Experience and technical questions: answered by the AI from the resume and the job description. The standard
+    # questions (work authorization, salary, surveys...), personal details and consent boxes stay with the person.
+    ai_keys, ai_error = [], ""
+    asks = [f for f, best in missing
+            if f.get("type") != "checkbox" and not _profile_field(f) and not (best and best.question in PATTERNS)]
+    if ai and asks:
+        try:
+            answers = ai([{"id": f["key"], "question": f["label"].strip(), "type": _question_type(f),
+                           "options": (f.get("options") or [])[:80]} for f in asks])
+        except Exception as exc:  # the form is still filled with everything else
+            answers, ai_error = {}, str(exc)[:300]
+        for f in asks:
+            raw = answers.get(f["key"])
+            value = _shape(raw if isinstance(raw, list) else str(raw).strip(), "text", f) if raw not in (None, "", []) else None
+            if value:
+                values[f["key"]] = {"value": value, "label": f["label"].strip(), "ai": True}
+                ai_keys.append(f["key"])
+
+    unanswered, created = [], {}
+    for field, best in missing:
+        if field["key"] in values:
+            continue
+        label = field["label"].strip()
+        if best is None:
+            best = created.get(norm(label))
+        if best is None:  # a new question: saved to the Answers page with the form's own choices
+            options = (field.get("options") or [])[:60]
+            best = Answer(user_id=profile.user_id, profile_id=profile.id, question=label[:1000], question_norm=norm(label), answer="", hits=0,
+                          category="Found on forms", options=options,
+                          field_type=ui_type(field.get("inputType") if field.get("inputType") in ("date", "number") else field.get("type", ""), options))
+            db.add(best)
+            created[norm(label)] = best
+        unanswered.append((field, best))
+    db.flush()
     db.commit()
-    return {"values": values, "unanswered": unanswered}
+    return {"values": values, "ai": ai_keys, "ai_error": ai_error,
+            "unanswered": [_unanswered(f, a.id) for f, a in unanswered]}

@@ -1,0 +1,83 @@
+# Only jobs whose TITLE contains one of these keywords are saved. One per line; # starts a comment.
+# Case does not matter, except all-caps words of up to 3 letters (IT, AI, QA, ...), so "IT" does not match "it".
+# Spaces and slashes are loose: "ML Ops" also finds "MLOps", "CI/CD" also finds "CI-CD".
+# A word over 3 letters also finds longer forms: "Operation" finds "Operations", "Infra" finds "Infrastructure".
+# Edits apply at the next run. Saved jobs whose title no longer matches are deleted at the next run.
+# Empty file = keep every job.
+
+Mechanical
+lead
+mainframe
+system
+architecture
+solution
+analyst
+data
+detection
+AI
+PCB
+IT
+Project
+Manager
+automation
+Risk
+Security
+DevOps
+CI/CD
+pipeline
+MuleSoft
+Executive
+platform
+product
+consultant
+sales manager
+DevSecOps
+Specialist
+Deployed AI
+AI/ML
+Scientist
+LLM
+Agent
+Power BI
+ETL
+Warehouse
+CV
+Computer Vision
+ML Ops
+Annotation
+Ads
+Game
+Unity
+AR/VR
+Unreal Engine
+Cyber Security
+Cloud Security
+Soc
+Site
+Reliability
+Network
+IT Support
+Technical
+Machine Learning
+Infrastructure
+Infra
+Embedded
+Electronics
+FPGA
+RF
+Robotics
+Programming
+Operation
+Safety
+Quality Assurance
+QA Engineer
+UX
+UI
+UI/UX
+Graphic
+Designer
+Creative
+Motion
+3D Designer
+Animator
+Compliance
