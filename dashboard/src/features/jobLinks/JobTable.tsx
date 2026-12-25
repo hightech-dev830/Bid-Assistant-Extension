@@ -5,6 +5,7 @@ import { Tag } from '../../components/ui';
 import { salaryText, shortDate, timeAgo } from '../../lib/format';
 import { BidStatusSelect } from './BidStatusSelect';
 import { JOB_STATUS_LABEL, JOB_TYPE_LABEL, WORK_MODE_LABEL } from './constants';
+import { ProfileChips, useJobActions } from './profileActivity';
 
 interface Props {
   items: JobLink[];
@@ -16,6 +17,7 @@ interface Props {
 export function JobTable({ items, selected, onSelect, onOpen }: Props) {
   const update = useUpdateBid();
   const remove = useRemoveJobs();
+  const actions = useJobActions();
   const allSelected = items.length > 0 && items.every((j) => selected.has(j.id));
 
   const toggle = (id: number) => {
@@ -41,12 +43,14 @@ export function JobTable({ items, selected, onSelect, onOpen }: Props) {
             <th>Salary</th>
             <th>Found</th>
             <th>Bid status</th>
+            <th>Profiles</th>
             <th className="col-actions">Actions</th>
           </tr>
         </thead>
         <tbody>
           {items.map((job) => (
-            <tr key={job.id} className={selected.has(job.id) ? 'selected' : ''} onClick={() => onOpen(job.id)}>
+            <tr key={job.id} className={[selected.has(job.id) && 'selected', actions.warning(job) && 'already'].filter(Boolean).join(' ')}
+              onClick={() => onOpen(job.id)}>
               <td className="col-check" onClick={(e) => e.stopPropagation()}>
                 <input type="checkbox" checked={selected.has(job.id)} onChange={() => toggle(job.id)} aria-label={`Select ${job.title}`} />
               </td>
@@ -60,7 +64,7 @@ export function JobTable({ items, selected, onSelect, onOpen }: Props) {
                   {job.bid.notes && <span className="note-dot" title={job.bid.notes}>· note</span>}
                 </div>
               </td>
-              <td>
+              <td className="nowrap">
                 <div className="stack">
                   <span>{WORK_MODE_LABEL[job.work_mode] ?? job.work_mode}</span>
                   <span className="muted small">{JOB_TYPE_LABEL[job.job_type] ?? job.job_type}</span>
@@ -72,13 +76,21 @@ export function JobTable({ items, selected, onSelect, onOpen }: Props) {
               </td>
               <td onClick={(e) => e.stopPropagation()}>
                 <BidStatusSelect compact value={job.bid.status} disabled={update.isPending && update.variables?.id === job.id}
-                  label={`Bid status of ${job.title}`} onChange={(status) => update.mutate({ id: job.id, status })} />
+                  label={`Bid status of ${job.title}`} onChange={(status) => update.mutate({ id: job.id, status, profile_id: actions.profileId || null })} />
               </td>
+              <td className="col-profiles"><ProfileChips job={job} profileId={actions.profileId} /></td>
               <td className="col-actions" onClick={(e) => e.stopPropagation()}>
                 <div className="actions">
-                  <a className="icon-btn" href={job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${job.title}`}>
+                  <a className="icon-btn" href={job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${job.title}`}
+                    onClick={(e) => actions.onOpen(e, job)} onAuxClick={(e) => e.button === 1 && actions.onOpen(e, job)}>
                     <Icon name="external" />
                   </a>
+                  <button className={`icon-btn applied-btn${actions.isApplied(job) ? ' on' : ''}`} aria-pressed={actions.isApplied(job)}
+                    title={actions.appliedTitle(job)} aria-label={actions.appliedTitle(job)}
+                    disabled={!actions.profileId || actions.byExtension(job) || (actions.applying.isPending && actions.applying.variables?.id === job.id)}
+                    onClick={() => actions.toggleApplied(job)}>
+                    <Icon name="check" />
+                  </button>
                   <button className="icon-btn danger" title="Remove this job link" aria-label={`Remove ${job.title}`}
                     disabled={remove.isPending && remove.variables?.includes(job.id)}
                     onClick={() => { remove.mutate([job.id]); if (selected.has(job.id)) toggle(job.id); }}>

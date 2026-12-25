@@ -22,6 +22,15 @@ export const JOB_TYPE_LABEL: Record<string, string> = {
   full_time: 'Full-time', part_time: 'Part-time', contract: 'Contract', internship: 'Internship', temporary: 'Temporary',
 };
 
+/** Link activity filter; "any profile" when no profile is chosen. */
+export const ACTIVITY_LABEL: Record<string, string> = {
+  not_opened: 'Not opened yet',
+  opened: 'Opened',
+  opened_not_applied: 'Opened, not applied',
+  applied: 'Applied',
+  not_applied: 'Not applied',
+};
+
 export const SORT_OPTIONS = [
   { value: 'newest', label: 'Newest found' },
   { value: 'published', label: 'Newest posted' },

@@ -1,9 +1,42 @@
 import { useEffect, useState } from 'react';
-import { BID_STATUSES } from '../../api/types';
+import { ACTIVITIES, BID_STATUSES } from '../../api/types';
 import { useJobLinksMeta } from '../../api/queries';
 import { Icon } from '../../components/Icon';
-import { BID_LABEL, DAYS_OPTIONS, JOB_TYPE_LABEL, SORT_OPTIONS, WORK_MODE_LABEL } from './constants';
+import { ACTIVITY_LABEL, BID_LABEL, DAYS_OPTIONS, JOB_TYPE_LABEL, SORT_OPTIONS, WORK_MODE_LABEL } from './constants';
 import { useJobFilters } from './useJobFilters';
+import { firstName, useProfileChoice } from './useProfileChoice';
+
+/** The profile you are bidding with, and the filters about what it did: opened or applied links,
+ * and companies it already applied to (each company once per profile). */
+export function ProfileBar() {
+  const { get, set } = useJobFilters();
+  const { profileId, profile, profiles, setProfileId } = useProfileChoice();
+  const who = profile ? firstName(profile.name) : null;
+  return (
+    <div className="profile-bar">
+      <label className="profile-pick">
+        <span>Profile</span>
+        <select value={profileId} onChange={(e) => setProfileId(Number(e.target.value))}>
+          <option value={0}>All profiles</option>
+          {profiles.map((p) => (
+            <option key={p.id} value={p.id}>{p.name} · {p.applied_companies} compan{p.applied_companies === 1 ? 'y' : 'ies'} applied</option>
+          ))}
+        </select>
+      </label>
+      <select aria-label="Link activity" value={get('activity')} onChange={(e) => set({ activity: e.target.value })}>
+        <option value="">Any link</option>
+        {ACTIVITIES.map((a) => <option key={a} value={a}>{ACTIVITY_LABEL[a]}{who ? ` by ${who}` : ' by any profile'}</option>)}
+      </select>
+      <label className="check">
+        <input type="checkbox" checked={get('hide_applied') === '1'} onChange={(e) => set({ hide_applied: e.target.checked ? '1' : '' })} />
+        Hide companies {who ? `${who} applied to` : 'any profile applied to'}
+      </label>
+      <span className="muted small grow">
+        {profile ? `Links you open and jobs you mark applied are saved for ${profile.name}.` : 'Choose a profile to save the links you open and the jobs you apply for.'}
+      </span>
+    </div>
+  );
+}
 
 export function BidTabs() {
   const { get, set } = useJobFilters();

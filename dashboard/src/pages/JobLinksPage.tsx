@@ -5,15 +5,17 @@ import { Icon } from '../components/Icon';
 import { Empty, ErrorBox, Pagination, Spinner } from '../components/ui';
 import { BidStatusSelect } from '../features/jobLinks/BidStatusSelect';
 import { JobDrawer } from '../features/jobLinks/JobDrawer';
-import { BidTabs, JobFilters } from '../features/jobLinks/JobFilters';
+import { BidTabs, JobFilters, ProfileBar } from '../features/jobLinks/JobFilters';
 import { JobTable } from '../features/jobLinks/JobTable';
 import { useJobFilters } from '../features/jobLinks/useJobFilters';
+import { useProfileChoice } from '../features/jobLinks/useProfileChoice';
 import { NotFetchedYet } from './OverviewPage';
 
 export function JobLinksPage() {
   const { query, set } = useJobFilters();
   const { data, error, isLoading, isPlaceholderData } = useJobLinks(query);
   const bulk = useBulkBid();
+  const { profile } = useProfileChoice();
   const remove = useRemoveJobs();
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkStatus, setBulkStatus] = useState<BidStatus>('applied');
@@ -24,7 +26,7 @@ export function JobLinksPage() {
   useEffect(() => setSelected(new Set()), [queryKey]);
 
   const applyBulk = () =>
-    bulk.mutate({ ids: [...selected], status: bulkStatus }, { onSuccess: () => setSelected(new Set()) });
+    bulk.mutate({ ids: [...selected], status: bulkStatus, profile_id: profile?.id ?? null }, { onSuccess: () => setSelected(new Set()) });
 
   return (
     <div className="page">
@@ -32,11 +34,12 @@ export function JobLinksPage() {
         <div>
           <h1>Job links</h1>
           <p className="muted">
-            {data ? `${data.total.toLocaleString()} job${data.total === 1 ? '' : 's'}` : 'Loading…'} · fetched from company job sites (Greenhouse, Lever, Ashby, …) and remote job boards. Click a job for details and notes; the bin removes a job link for good.
+            {data ? `${data.total.toLocaleString()} job${data.total === 1 ? '' : 's'}` : 'Loading…'} · fetched from company job sites (Greenhouse, Lever, Ashby, …) and remote job boards. Click a job for details and notes; the check marks it applied with the chosen profile; the bin removes a job link for good.
           </p>
         </div>
       </header>
 
+      <ProfileBar />
       <JobFilters />
       <BidTabs />
 
@@ -45,6 +48,7 @@ export function JobLinksPage() {
           <strong>{selected.size} selected</strong>
           <span className="muted">Set bid status to</span>
           <BidStatusSelect compact value={bulkStatus} onChange={setBulkStatus} label="Bid status for the selected jobs" />
+          {profile && ['applied', 'interview', 'offer'].includes(bulkStatus) && <span className="muted small">and mark applied with {profile.name}</span>}
           <button className="btn sm" onClick={applyBulk} disabled={bulk.isPending}>{bulk.isPending ? 'Saving…' : 'Apply'}</button>
           <button className="btn danger sm" disabled={remove.isPending}
             onClick={() => { remove.mutate([...selected]); setSelected(new Set()); }}>

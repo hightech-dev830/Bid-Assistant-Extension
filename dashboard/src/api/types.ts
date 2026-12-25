@@ -48,6 +48,31 @@ export interface JobLink {
   last_seen_at: string | null;
   closed_at: string | null;
   bid: Bid;
+  /** The profiles that opened or applied for this job, or applied to its company for another job. */
+  profiles: ProfileActivity[];
+}
+
+export interface ProfileActivity {
+  /** null: opened with no profile chosen. */
+  profile_id: number | null;
+  profile: string;
+  opened_at: string | null;
+  applied_at: string | null;
+  /** dashboard: marked here; extension: an application made with the extension. */
+  applied_via: 'dashboard' | 'extension' | null;
+  /** The profile applied to the same company for another job. */
+  company_applied: { at: string | null; title: string; company: string; via: 'dashboard' | 'extension' } | null;
+}
+
+/** What the chosen profile (or any profile) did with a job link. */
+export const ACTIVITIES = ['not_opened', 'opened', 'opened_not_applied', 'applied', 'not_applied'] as const;
+export type Activity = (typeof ACTIVITIES)[number];
+
+export interface ProfileOption {
+  id: number;
+  name: string;
+  /** Companies applied to with this profile, on the dashboard or with the extension. */
+  applied_companies: number;
 }
 
 export interface JobEvent {
@@ -89,6 +114,7 @@ export interface JobLinksMeta {
   sources: SourceCount[];
   companies: { key: string; company: string; count: number; sources: string[] }[];
   keywords: { keyword: string; count: number }[];
+  profiles: ProfileOption[];
 }
 
 export interface SourceCount {
@@ -170,6 +196,11 @@ export interface JobLinksQuery {
   keyword?: string;
   salary?: boolean;
   days?: number;
+  /** The profile chosen on the page; activity and hide_applied are about it, or any profile when left out. */
+  profile_id?: number;
+  activity?: string;
+  /** Leave out the companies already applied to. */
+  hide_applied?: boolean;
   sort?: string;
   page?: number;
   page_size?: number;

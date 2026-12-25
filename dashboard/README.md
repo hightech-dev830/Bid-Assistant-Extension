@@ -34,6 +34,20 @@ keyed by the Greenhouse job id, so it survives the fetcher saving the job again.
 - The fetcher keeps every job with a status other than *Not bid*, even when newer jobs would replace it
   or its company is taken out of companies.txt; it is only marked closed when it leaves the board.
 
+## Profiles: opened and applied links
+
+Choose a profile at the top of Job links (kept in this browser). Then:
+
+- Opening a job link records it as opened for that profile; the check button marks it applied (and sets a
+  *Not bid* or *Bidding* status to *Applied*). Setting an applied status with a profile chosen marks it too.
+- Link filter: not opened yet / opened / opened, not applied / applied / not applied, by that profile
+  (by any profile when none is chosen). **Hide companies … applied to** leaves out every job of a company the
+  profile already applied to, so a company gets one application per profile.
+- The Profiles column shows each profile's state: *applied* (this job), *same company* (applied there for
+  another job), *opened*. Opening or marking a job of a company the profile already applied to asks first.
+- Applied counts the extension's applications too: status filled, applied, interview, offer or rejected,
+  matched to the company by name. Marks made here are stored in `job_link_marks`.
+
 ## Layout
 
 ```

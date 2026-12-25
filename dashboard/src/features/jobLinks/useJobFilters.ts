@@ -1,14 +1,16 @@
 import { useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { JobLinksQuery } from '../../api/types';
+import { useProfileChoice } from './useProfileChoice';
 
-export const FILTER_KEYS = ['q', 'bid_status', 'status', 'work_mode', 'job_type', 'source', 'company', 'keyword', 'salary', 'days', 'sort'] as const;
+export const FILTER_KEYS = ['q', 'bid_status', 'status', 'work_mode', 'job_type', 'source', 'company', 'keyword', 'salary', 'days', 'activity', 'hide_applied', 'sort'] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
 export const PAGE_SIZE = 25;
 
 /** Filters live in the address bar, so a filtered view can be bookmarked and Back works. */
 export function useJobFilters() {
   const [params, setParams] = useSearchParams();
+  const { profileId } = useProfileChoice();
 
   const get = useCallback((key: FilterKey | 'page') => params.get(key) ?? '', [params]);
 
@@ -25,11 +27,14 @@ export function useJobFilters() {
       keyword: params.get('keyword') ?? '',
       salary: params.get('salary') === '1',
       days: Number(params.get('days')) || undefined,
+      profile_id: profileId || undefined,
+      activity: params.get('activity') ?? '',
+      hide_applied: params.get('hide_applied') === '1',
       sort: params.get('sort') || 'newest',
       page: Math.max(1, Number(params.get('page')) || 1),
       page_size: PAGE_SIZE,
     };
-  }, [params]);
+  }, [params, profileId]);
 
   /** Changing a filter goes back to page 1. */
   const set = useCallback((changes: Partial<Record<FilterKey | 'page', string>>) => {

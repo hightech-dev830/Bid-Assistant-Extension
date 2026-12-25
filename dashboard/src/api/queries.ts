@@ -30,8 +30,8 @@ function useApplyJob() {
   const qc = useQueryClient();
   return (job: JobLink) => {
     qc.setQueriesData<Page<JobLink>>({ queryKey: ['job-links', 'list'] }, (page) =>
-      page && { ...page, items: page.items.map((item) => (item.id === job.id ? { ...item, bid: job.bid } : item)) });
-    qc.setQueryData<JobLinkDetail>(keys.detail(job.id), (detail) => detail && { ...detail, bid: job.bid });
+      page && { ...page, items: page.items.map((item) => (item.id === job.id ? { ...item, bid: job.bid, profiles: job.profiles } : item)) });
+    qc.setQueryData<JobLinkDetail>(keys.detail(job.id), (detail) => detail && { ...detail, bid: job.bid, profiles: job.profiles });
   };
 }
 
@@ -39,10 +39,41 @@ export function useUpdateBid() {
   const qc = useQueryClient();
   const apply = useApplyJob();
   return useMutation({
-    mutationFn: ({ id, ...change }: { id: number; status?: BidStatus; notes?: string }) => jobLinksApi.updateBid(id, change),
+    mutationFn: ({ id, ...change }: { id: number; status?: BidStatus; notes?: string; profile_id?: number | null }) =>
+      jobLinksApi.updateBid(id, change),
     onSuccess: (job) => {
       apply(job);
       qc.invalidateQueries({ queryKey: keys.stats });
+      qc.invalidateQueries({ queryKey: keys.meta });
+      qc.invalidateQueries({ queryKey: ['job-links', 'list'] });
+    },
+  });
+}
+
+/** Records that a job link was opened, for the chosen profile. */
+export function useMarkOpened() {
+  const qc = useQueryClient();
+  const apply = useApplyJob();
+  return useMutation({
+    mutationFn: ({ id, profile_id }: { id: number; profile_id: number | null }) => jobLinksApi.opened(id, profile_id),
+    onSuccess: (job) => {
+      apply(job);
+      qc.invalidateQueries({ queryKey: ['job-links', 'list'] });
+    },
+  });
+}
+
+/** Marks a job applied (or not) for a profile; applied also sets a "Not bid" or "Bidding" status to "Applied". */
+export function useSetApplied() {
+  const qc = useQueryClient();
+  const apply = useApplyJob();
+  return useMutation({
+    mutationFn: ({ id, profile_id, applied }: { id: number; profile_id: number; applied: boolean }) =>
+      jobLinksApi.setApplied(id, profile_id, applied),
+    onSuccess: (job) => {
+      apply(job);
+      qc.invalidateQueries({ queryKey: keys.stats });
+      qc.invalidateQueries({ queryKey: keys.meta });
       qc.invalidateQueries({ queryKey: ['job-links', 'list'] });
     },
   });
@@ -77,7 +108,8 @@ export function useRemoveJobs() {
 export function useBulkBid() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ ids, status }: { ids: number[]; status: BidStatus }) => jobLinksApi.bulkBid(ids, status),
+    mutationFn: ({ ids, status, profile_id }: { ids: number[]; status: BidStatus; profile_id?: number | null }) =>
+      jobLinksApi.bulkBid(ids, status, profile_id),
     onSuccess: () => qc.invalidateQueries({ queryKey: keys.jobLinks }),
   });
 }

@@ -7,6 +7,7 @@ import { ErrorBox, Spinner, Tag } from '../../components/ui';
 import { dateTime, label, salaryText, timeAgo } from '../../lib/format';
 import { BidStatusSelect } from './BidStatusSelect';
 import { JOB_STATUS_LABEL, JOB_TYPE_LABEL, WORK_MODE_LABEL } from './constants';
+import { ProfileActivityList, useJobActions } from './profileActivity';
 
 function eventText(e: JobEvent): string {
   if (e.event === 'updated') {
@@ -26,6 +27,7 @@ function eventText(e: JobEvent): string {
 export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClose: () => void; onRemove: (id: number) => void }) {
   const { data: job, error, isLoading } = useJobLink(id);
   const update = useUpdateBid();
+  const actions = useJobActions();
   const [notes, setNotes] = useState('');
 
   useEffect(() => setNotes(job?.bid.notes ?? ''), [job?.id, job?.bid.notes]);
@@ -50,7 +52,9 @@ export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClos
               {job.salary && <Tag tone="violet">{salaryText(job.salary)}</Tag>}
             </div>
             <div className="row gap-sm wrap">
-              <a className="btn sm" href={job.url} target="_blank" rel="noreferrer"><Icon name="external" /> Open job page</a>
+              <a className="btn sm" href={job.url} target="_blank" rel="noreferrer" onClick={(e) => actions.onOpen(e, job)}>
+                <Icon name="external" /> Open job page
+              </a>
               {job.source_url && job.source_url !== job.url && (
                 <a className="btn line sm" href={job.source_url} target="_blank" rel="noreferrer">{job.source_label} page</a>
               )}
@@ -70,7 +74,7 @@ export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClos
             <label className="field">
               <span>Status</span>
               <BidStatusSelect value={job.bid.status} disabled={update.isPending}
-                onChange={(status) => update.mutate({ id: job.id, status })} />
+                onChange={(status) => update.mutate({ id: job.id, status, profile_id: actions.profileId || null })} />
             </label>
             <label className="field">
               <span>Notes</span>
@@ -93,6 +97,23 @@ export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClos
                 </span>
               </div>
             )}
+          </section>
+
+          <section className="card bid-card">
+            <div className="row between">
+              <h3>Profiles</h3>
+              {actions.profile && (
+                <button className={`btn sm${actions.isApplied(job) ? ' line' : ''}`} onClick={() => actions.toggleApplied(job)}
+                  disabled={actions.byExtension(job) || actions.applying.isPending} title={actions.appliedTitle(job)}>
+                  <Icon name="check" size={16} />
+                  {actions.byExtension(job) ? `Applied with ${actions.profile.name}` : actions.isApplied(job) ? 'Undo applied' : `Mark applied with ${actions.profile.name}`}
+                </button>
+              )}
+            </div>
+            {actions.warning(job) && <div className="notice warn small"><Icon name="alert" size={16} /> {actions.warning(job)}</div>}
+            <ProfileActivityList job={job} skip={actions.warning(job) ? actions.profileId : undefined} />
+            {!actions.profile && <p className="muted small">Choose a profile on the page to mark this job applied with it.</p>}
+            {actions.applying.error && <span className="danger-text small">{actions.applying.error.message}</span>}
           </section>
 
           <dl className="facts">
