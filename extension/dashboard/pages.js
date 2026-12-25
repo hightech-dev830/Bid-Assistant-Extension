@@ -426,6 +426,8 @@ async function settingsPage() {
     <div class="set"><div><h2>Step 1: first resume</h2><p class="sub">Gets the profile's DeepSeek prompt, your initial resume and the job description, and returns the resume as JSON. The DeepSeek chat runs in your own browser tab (stay logged in at chat.deepseek.com); an API gets the resume's text and runs in the backend.</p></div><div class="g" id="aiDraft"></div></div>
     <div class="set"><div><h2>Step 2: final resume</h2><p class="sub">The profile's Claude prompt is the system prompt; the step 1 resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="aiFinal"></div></div>
     <div class="set"><div><h2>Autofill answers</h2><p class="sub">Picks the right choice in each dropdown and answers the questions your saved answers do not cover, from your saved answers, the resume and the job. A light, fast model is enough: Haiku by default.</p></div><div class="g" id="aiFill"></div></div>
+    <div class="set"><div><h2>Auto apply</h2><p class="sub">After the resume is made, Auto apply opens the application, uploads the resume first, fills every field and checks that nothing required is empty (3 tries). With Submit on, it then submits and waits for the success message; anything it cannot finish is handed to you with a notification.</p></div><div class="g">
+      <label class="tick s12"><input type="checkbox" class="sw" id="autoSubmit" ${s.auto_submit !== false ? 'checked' : ''}>Submit the application by itself once every required field is filled</label></div></div>
     <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the API calls (Claude, OpenAI, DeepSeek) and Claude Code sessions through a proxy. The DeepSeek chat runs in your browser and does not use it.</p></div><div class="g">
       <label class="tick s12"><input type="checkbox" class="sw" id="proxyOn" ${s.proxy_enabled ? 'checked' : ''}>Use a proxy for AI API calls</label>
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
@@ -518,7 +520,7 @@ async function settingsPage() {
     Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), ...proxyValues(),
       draft_provider: draft, ...(draft === 'deepseek_web' ? { deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6) } : { draft_model: $('#draftModel').value }),
       claude_provider: final, [PROVIDERS[final][1]]: $('#finalModel').value, ...(final === 'api' ? { claude_effort: $('#effort').value } : {}),
-      autofill_provider: fill, autofill_model: $('#fillModel').value,
+      autofill_provider: fill, autofill_model: $('#fillModel').value, auto_submit: $('#autoSubmit').checked,
       job_fetch_minutes: Math.max(5, Number($('#jobMinutes').value) || 60),
       job_fetch_per_company: Math.max(1, Math.round(Number($('#jobPerCompany').value)) || 5),
       job_fetch_proxy_url: $('#jobProxyUrl').value.trim(), job_fetch_proxy_mode: $('#jobProxyMode').value }));

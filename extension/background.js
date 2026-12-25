@@ -156,11 +156,25 @@ async function frameOffset(sender) {
   }, [sender.url]);
   return res ? res.result : null;
 }
-async function realClick({ x, y }, sender) {
+async function realClick({ x, y, mark, submit }, sender) {
   const tabId = sender.tab.id;
   if (!(await realAttach(sender))) return false;
   const off = await frameOffset(sender);
   if (!off) return false;
+  // Checked in the page at the last moment: the point must still be on the element meant (marked by the content
+  // script), and never on a submit button unless this is the Submit step. A page that moved (resized window, a bar
+  // shown, late content) would otherwise get the click somewhere else, e.g. on "Submit application".
+  const [check] = await inFrames(tabId, [sender.frameId || 0], (px, py, id, allowSubmit) => {
+    const el = id && document.querySelector(`[data-bid-click="${id}"]`);
+    const hit = document.elementFromPoint(px, py);
+    if (!el || !hit) return false;
+    const lab = el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`));
+    if (!(el === hit || el.contains(hit) || (lab && lab.contains(hit)))) return false;
+    const button = hit.closest('button, input[type="submit"], input[type="image"]');
+    const submits = !!button && (button.type === 'submit' || button.type === 'image') && !(el !== button && el.contains(button));
+    return allowSubmit || !submits;
+  }, [x, y, mark || '', !!submit]);
+  if (!check || check.result !== true) return false;
   const at = { x: x + off.x, y: y + off.y, button: 'left', clickCount: 1 };
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
@@ -281,10 +295,32 @@ const handlers = {
     const [res] = await inFrames(sender.tab.id, [m.frameId], (values) => globalThis.__bidAssist.fill(values), [{ [m.idx]: m.value }]);
     return !!(res && Array.isArray(res.result) && res.result.length);
   },
-  notify: (m) => chrome.notifications.create({
-    type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: m.title, message: m.message,
-  }),
+  // A notification; with `focus`, clicking it brings back the tab that sent it (and it stays until then).
+  notify: async (m, sender) => {
+    const id = await chrome.notifications.create({
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/128.png'), title: m.title, message: m.message, requireInteraction: !!m.focus,
+    });
+    if (m.focus && sender.tab) notified.set(id, { tabId: sender.tab.id, windowId: sender.tab.windowId });
+    return id;
+  },
+  // Any page action of autofill.js (status, openForm, submitForm...) in every frame, or in one.
+  'frames.call': (m, sender) => inFrames(sender.tab.id, m.frameId == null ? null : [m.frameId],
+    (fn, args) => (globalThis.__bidAssist && typeof globalThis.__bidAssist[fn] === 'function' ? globalThis.__bidAssist[fn](...args) : null), [m.fn, m.args || []]),
+  // Where an Auto apply run is in this tab, so it carries on when the page loads a new address (Ashby's Apply
+  // opens a new page; some forms reload after Submit).
+  'run.set': async (m, sender) => { await chrome.storage.session.set({ ['run' + sender.tab.id]: m.value }); return true; },
+  'run.get': async (m, sender) => (await chrome.storage.session.get('run' + sender.tab.id))['run' + sender.tab.id] || null,
+  'run.clear': async (m, sender) => { await chrome.storage.session.remove('run' + sender.tab.id); return true; },
 };
+const notified = new Map();
+chrome.notifications.onClicked.addListener((id) => {
+  const t = notified.get(id);
+  if (!t) return;
+  notified.delete(id);
+  chrome.tabs.update(t.tabId, { active: true }).catch(() => {});
+  chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
+  chrome.notifications.clear(id);
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const handler = handlers[msg && msg.type];
@@ -294,4 +330,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 chrome.action.onClicked.addListener(() => openDashboard());
-chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove('tab' + tabId));
+chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(['tab' + tabId, 'run' + tabId]));

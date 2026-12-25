@@ -82,6 +82,36 @@
   }
   const required = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || /\*|\(required\)/i.test(label || '');
 
+  // The part of the page that holds one question: the nearest ancestor with no other question's control in it.
+  function questionBox(els) {
+    let box = null;
+    for (let node = els[0].parentElement, i = 0; node && node !== document.body && i < 6; node = node.parentElement, i++) {
+      const other = [...node.querySelectorAll('input, textarea, select')].some((c) => !els.includes(c) && !els.some((e) => e.contains(c)) &&
+        !SKIP_TYPES.has((c.getAttribute('type') || '').toLowerCase()) && !helper(c) && (c.type === 'file' || visible(c)));
+      if (other) break;
+      box = node;
+    }
+    return box;
+  }
+  // Required as the page shows it: Ashby puts a "_required_" class on the question title, Greenhouse a "*" or
+  // aria-required on the group, others a trailing "*". Labels lose the "*" when cleaned, so the page is read again.
+  function requiredMark(els) {
+    const box = questionBox(els);
+    if (!box) return false;
+    if (box.matches('[aria-required="true"]') || box.querySelector('[aria-required="true"]:not([aria-hidden="true"])')) return true;
+    return [...box.querySelectorAll('label, legend, [class*="label" i], [class*="question" i], [class*="title" i]')].some((n) =>
+      /(^|[\s_-])required\b|_required_/i.test(String(n.className)) || n.querySelector('[class*="required" i], abbr[title*="required" i]') ||
+      /[*✱]\s*$/.test((n.textContent || '').trim()));
+  }
+  const ERROR_TEXT = /required|missing|please (enter|select|choose|complete|fill|provide|upload|answer|add)|invalid|can['’]?t be (blank|empty)|must (be|have|include)|is not (a )?valid|too (short|long)|needs? (an )?answer/i;
+  // A field the page marks as wrong (after a Submit): aria-invalid, or an error message in its question box.
+  function invalidOf(els) {
+    if (els.some((e) => e.getAttribute('aria-invalid') === 'true')) return true;
+    const box = questionBox(els);
+    return !!box && [...box.querySelectorAll('[class*="error" i], [role="alert"], [class*="invalid" i]')]
+      .some((n) => visible(n) && (n.textContent || '').length < 200 && ERROR_TEXT.test(n.textContent || ''));
+  }
+
   // ---- real clicks and typing ---------------------------------------------------
   // Custom dropdowns (React Select on Greenhouse, Ashby's Yes/No buttons...) ignore clicks and typing made by a
   // script. These go through the browser instead (the service worker uses Chrome's debugger), as if made by hand.
@@ -92,7 +122,8 @@
     return realOk;
   }
   // Clicks the middle of `el` (or the left end with `left`), if nothing covers it there.
-  async function realClick(el, { left = false } = {}) {
+  // `submit`: only the Submit step may click a submit button; the service worker refuses it otherwise.
+  async function realClick(el, { left = false, submit = false } = {}) {
     if (!(await realReady())) return false;
     el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
     await sleep(200);
@@ -100,8 +131,11 @@
     if (!r.width || !r.height) return false;
     const x = left ? r.left + Math.min(10, r.width / 2) : r.left + r.width / 2, y = r.top + r.height / 2;
     const hit = document.elementFromPoint(x, y);
-    if (!hit || !(el.contains(hit) || hit.contains(el) || (el.closest('label') && el.closest('label').contains(hit)))) return false;
-    return !!(await send({ type: 'real.click', x, y }));
+    const lab = el.closest('label') || (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`));
+    if (!hit || !(el === hit || el.contains(hit) || (lab && lab.contains(hit)))) return false;
+    const mark = Math.random().toString(36).slice(2);
+    el.setAttribute('data-bid-click', mark); // the service worker checks the point is still on this element
+    try { return !!(await send({ type: 'real.click', x, y, mark, submit })); } finally { el.removeAttribute('data-bid-click'); }
   }
   const realKey = (key) => send({ type: 'real.key', key });
   const realType = (text) => send({ type: 'real.type', text });
@@ -125,7 +159,7 @@
     const groups = new Map();
     const add = (field, els, extra = {}) => {
       scanned.push({ type: field.type, els, ...extra });
-      fields.push({ idx: scanned.length - 1, ...field });
+      fields.push({ idx: scanned.length - 1, ...field, required: !!field.required || requiredMark(els), invalid: invalidOf(els) });
     };
     const buttonBoxes = buttonGroups();
     for (const [box, els] of buttonBoxes) {
@@ -139,7 +173,17 @@
       const type = (el.getAttribute('type') || el.tagName).toLowerCase();
       if (SKIP_TYPES.has(type) || el.disabled || el.readOnly || inButtons(el)) continue;
       if (type === 'file') {
-        add({ type: 'file', label: labelOf(el) || clean(el.closest('div, section')?.textContent).slice(0, 120), name: el.name || el.id || '' }, [el]);
+        // Greenhouse names the upload on its group ("Resume/CV") and labels the input with its button ("Attach").
+        const group = el.closest('[role="group"][aria-labelledby], [role="group"][aria-label], fieldset');
+        const groupName = group && clean(group.getAttribute('aria-label') || (group.getAttribute('aria-labelledby') || '').split(/\s+/)
+          .map((i) => document.getElementById(i)?.textContent || '').join(' ') || group.querySelector('legend')?.textContent);
+        let label = labelOf(el);
+        if (!label || /^(attach|upload|upload (a )?file|choose (a )?file|browse|select (a )?file|drop files?( here)?|add file)$/i.test(label)) label = groupName || label;
+        const box = questionBox([el]);
+        // A file already attached shows its name next to the button (the input itself is often emptied).
+        const shownFile = /[\w)\]-]\.(pdf|docx?|rtf|txt|odt)\b/i.test(clean(box ? box.innerText : ''));
+        add({ type: 'file', label: label || clean(el.closest('div, section')?.textContent).slice(0, 120), name: el.name || el.id || '',
+              filled: el.files.length > 0 || shownFile }, [el]);
         continue;
       }
       if (type === 'radio' || type === 'checkbox') {
@@ -216,10 +260,16 @@
     }
     return el;
   }
+  // The choice a custom dropdown shows next to its input. Searched from the input's parents: the input itself may
+  // carry a "select" class (Greenhouse's "select__input"), which stopped the search before the value was reached.
+  const VALUE_SEL = '[class*="single-value" i], [class*="singleValue"], [class*="multi-value" i], [class*="multiValue"]';
   function shownValue(el) {
-    const shell = el.closest('[class*="select" i], [class*="combobox" i], [class*="dropdown" i]');
-    const shown = shell && shell.querySelector('[class*="single-value" i], [class*="singleValue"], [class*="multi-value" i], [class*="multiValue"]');
-    return clean(shown ? shown.textContent : el.tagName === 'INPUT' ? '' : el.textContent);
+    for (let n = el.parentElement, i = 0; n && i < 5; n = n.parentElement, i++) {
+      const shown = n.querySelector(VALUE_SEL);
+      if (shown) return clean(shown.textContent) || (shown.querySelector('[class*="flag" i]') ? 'flag' : '');
+      if (n.querySelectorAll('input:not([type=hidden]), select, textarea').length > 2) break; // reached the next question
+    }
+    return el.tagName === 'INPUT' ? '' : clean(el.textContent);
   }
   const EMPTY = /^(no (options|results|matches)|loading|searching|type to search|start typing|nothing found)/i;
   function optionEls(el) {
@@ -416,5 +466,92 @@
     return done;
   }
 
-  globalThis.__bidAssist = { scan, fill, options };
+  // ---- the application as a whole: open it, read its state, submit it ------------------
+  const SUCCESS = /\b(application|submission) (was|has been|is) (successfully )?(submitted|received|sent|complete)|successfully submitted|thank you for (applying|your application|submitting)|thanks for (applying|your application)|we['’]?ve received your application|we have received your application|application (received|complete)\b/i;
+  const CODE = /security code|verification code|one[- ]time (code|password|passcode)|enter (the|your) (\d+[- ]character |\d+[- ]digit )?code|confirmation code|verify your email|we (sent|emailed) (you )?(a|an|the) .{0,30}code/i;
+  const controls = () => [...document.querySelectorAll('input, textarea, select')].filter((el) =>
+    !SKIP_TYPES.has((el.getAttribute('type') || el.tagName).toLowerCase()) && !helper(el) && !el.disabled && (visible(el) || el.type === 'file'));
+  const textOf = (b) => clean(b.innerText || b.value || b.getAttribute('aria-label') || '');
+  function submitButton() {
+    const cands = [...document.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(visible);
+    return cands.find((b) => /^(submit( (your |my |the )?application)?|send( (my|your))? application|submit and apply|complete( (my|your))? application|finish application)$/i.test(textOf(b)))
+      || cands.find((b) => b.type === 'submit' && b.closest('form') && /submit|send|apply/i.test(textOf(b)) && !/linkedin|indeed|google|autofill/i.test(textOf(b)));
+  }
+  // What this frame shows: a form, a Submit button, a success message, errors, a check for a person, work in progress.
+  function status() {
+    const out = { fields: controls().length, submit: !!submitButton(), success: '', errors: [], invalid: 0, check: '', busy: false, url: location.href };
+    if (/\/confirmation\b|\/thank[-_]?you\b|\/success\b/i.test(location.pathname)) out.success = 'Confirmation page: ' + location.pathname;
+    const page = document.body ? document.body.innerText || '' : ''; // one read: most pages need no closer look
+    for (const n of SUCCESS.test(page) ? document.querySelectorAll('[role="alert"], [role="status"], [class*="success" i], [class*="confirm" i], [class*="thank" i], h1, h2, h3, h4, p, div, span') : []) {
+      if (out.success) break;
+      if ((n.textContent || '').length > 400 || !SUCCESS.test(n.textContent || '') || !visible(n)) continue;
+      const t = clean(n.innerText);
+      if (t && t.length < 300 && SUCCESS.test(t)) out.success = t.slice(0, 200);
+    }
+    const errs = new Set();
+    for (const n of document.querySelectorAll('[class*="error" i], [role="alert"], [class*="invalid" i], [aria-live]')) {
+      const t = clean(n.textContent);
+      if (t && t.length < 200 && ERROR_TEXT.test(t) && visible(n) && !n.querySelector('[class*="error" i]')) errs.add(t);
+    }
+    out.errors = [...errs].slice(0, 12);
+    out.invalid = [...document.querySelectorAll('[aria-invalid="true"]')].filter((el) => visible(el) || el.type === 'file').length;
+    // A person must act: a CAPTCHA challenge window, or a code sent by email.
+    const big = (f, w, h) => { const r = f.getBoundingClientRect(); return r.width > w && r.height > h && visible(f); };
+    if ([...document.querySelectorAll('iframe')].some((f) => (/recaptcha\/(api2|enterprise)\/bframe|hcaptcha\.com/.test(f.src) && big(f, 150, 150)) ||
+        (/challenges\.cloudflare\.com/.test(f.src) && big(f, 250, 50)))) out.check = 'captcha';
+    else if (controls().some((el) => el.autocomplete === 'one-time-code' || CODE.test(`${labelOf(el)} ${el.placeholder || ''} ${el.name || ''} ${el.id || ''}`)) ||
+        (CODE.test(page) && [...document.querySelectorAll('h1, h2, h3, p, [role="alert"], [role="dialog"] *')].some((n) => (n.textContent || '').length < 300 && CODE.test(n.textContent || '') && visible(n)))) out.check = 'code';
+    out.busy = [...document.querySelectorAll('[aria-busy="true"], [class*="spinner" i], [class*="loading" i], [class*="uploading" i], [class*="progress" i]')].some(visible) ||
+      [...document.querySelectorAll('button, p, span, div')].some((n) => (n.textContent || '').length < 60 && /^\s*(autofilling|parsing|uploading|submitting|processing)\b/i.test(n.textContent || '') && visible(n));
+    return out;
+  }
+  // Shows the application form: already here, or behind an Apply button or an Application tab (Ashby).
+  async function openForm() {
+    if (controls().length >= 3 && submitButton()) return 'here';
+    const BAD = /linkedin|indeed|seek|autofill|my ?greenhouse|google|dropbox|share|save|refer|sign ?in|log ?in/i;
+    const score = (b) => {
+      const t = textOf(b);
+      if (!t || t.length > 40 || BAD.test(t)) return 0;
+      if (b.matches('[role="tab"]') && /^application$/i.test(t)) return 5;
+      if (/^apply for this (job|position|role)$/i.test(t)) return 4;
+      if (/^(apply|apply now|apply here|apply today|start (your |my )?application|i['’]?m interested)$/i.test(t)) return 3;
+      return /^application$/i.test(t) ? 2 : 0;
+    };
+    const best = [...document.querySelectorAll('a, button, [role="tab"], input[type="button"]')].filter((b) => visible(b) && !b.disabled)
+      .map((b) => [score(b), b]).filter(([n]) => n).sort((a, b) => b[0] - a[0])[0];
+    if (!best) return 'none';
+    best[1].scrollIntoView({ block: 'center', behavior: 'instant' });
+    await sleep(150);
+    best[1].click();
+    return 'clicked';
+  }
+  // Presses Submit with a real click (a script click is fine too, but some anti-spam checks score it lower).
+  async function submitForm() {
+    const b = submitButton();
+    if (!b) return 'none';
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
+    for (let i = 0; i < 30 && locked; i++) await sleep(100); // a fill that just ended keeps the lock briefly
+    b.scrollIntoView({ block: 'center', behavior: 'instant' });
+    await sleep(300);
+    if (!(await realClick(b, { submit: true }))) b.click();
+    return 'clicked';
+  }
+
+  // While fields are read or filled, nothing may submit the form: a click that lands on a submit button, or an
+  // Enter key in a text box (the browser then submits the form), is stopped here before the page sees it.
+  // Only the Submit step (submitForm) runs without this lock.
+  let locked = 0;
+  const submitControl = (t) => {
+    const b = t && t.closest ? t.closest('button, input[type="submit"], input[type="image"], [role="button"]') : null;
+    return !!b && (b.type === 'submit' || b.type === 'image' || b === submitButton());
+  };
+  const block = (e) => {
+    if (!locked || !(e.type === 'submit' || submitControl(e.target))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  for (const type of ['submit', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']) addEventListener(type, block, true);
+  const withLock = async (fn) => { locked++; try { return await fn(); } finally { setTimeout(() => { locked--; }, 500); } };
+
+  globalThis.__bidAssist = { scan, fill: (v) => withLock(() => fill(v)), options: (i) => withLock(() => options(i)), status, openForm, submitForm };
 })();

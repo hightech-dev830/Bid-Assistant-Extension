@@ -197,9 +197,11 @@
     }
     $('notes').appendChild(div);
   }
-  const STEP = { save: 'Read the job', draft: 'Draft with DeepSeek', write: 'Finish with Claude', docs: 'Create Word and PDF files', form: 'Read the form', fill: 'Autofill the form' };
-  const PLAN = { gen: ['save', 'draft', 'write', 'docs'], fill: ['form', 'fill'], auto: ['save', 'draft', 'write', 'docs', 'form', 'fill'],
-    pasteGen: ['write', 'docs'], pasteAuto: ['write', 'docs', 'form', 'fill'] };
+  const STEP = { save: 'Read the job', draft: 'Draft with DeepSeek', write: 'Finish with Claude', docs: 'Create Word and PDF files',
+    open: 'Open the application', form: 'Read the form', fill: 'Autofill the form', check: 'Check every required field', submit: 'Submit the application' };
+  const APPLY = ['open', 'form', 'fill', 'check', 'submit'];
+  const PLAN = { gen: ['save', 'draft', 'write', 'docs'], fill: ['form', 'fill', 'check'], auto: ['save', 'draft', 'write', 'docs', ...APPLY],
+    pasteGen: ['write', 'docs'], pasteAuto: ['write', 'docs', ...APPLY], resume: APPLY, resumeFill: ['open', 'form', 'fill', 'check'] };
   function renderSteps() {
     $('steps').textContent = '';
     for (const s of runState ? runState.steps : []) {
@@ -215,8 +217,9 @@
   }
   // Everything before `id` is done and `id` is now running (or done too).
   function step(id, detail = '', state = 'active') {
-    const at = runState.steps.findIndex((s) => s.id === id);
-    runState.steps.forEach((s, i) => { if (i < at) { s.state = 'done'; s.detail = ''; } });
+    const at = runState ? runState.steps.findIndex((s) => s.id === id) : -1;
+    if (at < 0) return;
+    runState.steps.forEach((s, i) => { if (i < at) { s.state = 'done'; s.detail = ''; } else if (i > at && s.state === 'active') { s.state = ''; s.detail = ''; } });
     Object.assign(runState.steps[at], { state, detail });
     renderSteps();
   }
@@ -576,61 +579,258 @@
     }
   }
 
-  // `appId`: the application Auto apply just generated. Otherwise the one that matches this page (findApp).
-  async function autofill(appId) {
-    let app;
-    if (appId) app = await api('GET', `/api/applications/${appId}`);
-    else {
-      const found = await findApp();
-      app = found.application;
-      if (!app) {
-        askResume(found.choices);
-        throw new NeedsConfirm(found.choices.length ? 'No resume matches this page by its job link, company or role. Choose the job this form is for below.' : 'This profile has no generated resume yet. Generate one for this job first.');
-      }
+  // ---- filling and submitting the application -------------------------------------------
+  // Stops the run and asks the person to finish by hand (shown in the panel and as a notification).
+  class NeedsYou extends Error { constructor(message, items = []) { super(message); this.items = items; } }
+  const call = async (fn, args = [], frameId) => (await send({ type: 'frames.call', fn, args, frameId })) || [];
+  // The page as a whole, over all its frames (a form may sit in an embedded frame).
+  async function pageStatus() {
+    const all = (await call('status')).filter((r) => r && r.result).map((r) => ({ frameId: r.frameId, ...r.result }));
+    const first = (k) => (all.find((x) => x[k]) || {})[k] || '';
+    return { form: all.some((x) => x.fields >= 3 && x.submit), success: first('success'), check: first('check'),
+      errors: all.flatMap((x) => x.errors), invalid: all.reduce((n, x) => n + x.invalid, 0), busy: all.some((x) => x.busy),
+      submitFrame: all.some((x) => x.submit) ? all.find((x) => x.submit).frameId : null };
+  }
+  async function scanAll() {
+    const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
+    return frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
+  }
+  // Ashby's "Autofill from resume" box: the site reads the resume and fills fields itself.
+  const readerBox = (f) => f.type === 'file' && /autofill|auto-fill|parse/i.test(f.label || '');
+  // A place search box (Greenhouse "Location (City)") lists places from an outside service that is sometimes down:
+  // it is tried once with the rest, and an empty one does not hold up the check or Submit.
+  // If the form still insists on it after Submit, it is marked as wrong and handed to you.
+  const placeBox = (f) => f.type === 'combobox' && /\blocation\b|\bcity\b/i.test(f.label || '');
+  const needsWork = (f) => !readerBox(f) && !(placeBox(f) && !f.filled && !f.invalid) && ((f.required && !f.filled) || f.invalid);
+  const saveRun = (value) => send({ type: 'run.set', value: { ...value, at: Date.now() } });
+
+  // The resume first, into the box that reads it, then wait until the site has filled what it took from it.
+  async function readResumeFirst(app) {
+    const box = (await scanAll()).find((f) => readerBox(f) && !f.filled);
+    if (!box) return;
+    step('form', 'Uploading the resume first: the form fills in what it can read from it');
+    let file;
+    try { file = await api('GET', `/api/applications/${app.id}/files/resume_pdf`); } catch (e) { return note('warn', `The resume could not be read first: ${e.message}`); }
+    const [frameId, idx] = box.key.split(':').map(Number);
+    if (!(await send({ type: 'frames.fill', frameId, idx, value: { file } }))) return;
+    let last = -1, same = 0;
+    for (const end = Date.now() + 25000; Date.now() < end && same < 3;) {
+      await sleep(1000);
+      await checkpoint();
+      const [st, fields] = await Promise.all([pageStatus(), scanAll()]);
+      const count = fields.filter((f) => f.filled).length;
+      same = count === last && !st.busy ? same + 1 : 0;
+      last = count;
     }
+  }
+
+  // One round: scan, read dropdown choices, match (saved answers, then AI), fill. `fix`: only the required empty
+  // fields and those the form marks as wrong; otherwise every empty field.
+  async function fillPass(app, fix) {
+    const fields = await scanAll();
+    if (!fields.length) throw new Error('No form fields found on this page.');
+    const todo = fields.filter((f) => (fix ? needsWork(f) : !f.filled && !readerBox(f)));
+    const at = fix ? 'check' : 'form';
+    const closed = todo.filter((f) => f.type === 'combobox' && !(f.options || []).length).slice(0, 60);
+    for (const [i, f] of closed.entries()) {
+      await checkpoint();
+      step(at, `Reading dropdown ${i + 1} of ${closed.length}: ${(f.label || '').slice(0, 50)}`);
+      const [frameId, idx] = f.key.split(':').map(Number);
+      const r = await send({ type: 'frames.options', frameId, idx }) || {};
+      f.options = r.options || [];
+      if (r.search) f.search = true;
+    }
+    const empty = { values: {}, ai: [], unanswered: [], ai_error: '' };
+    if (!todo.length) return { fields, match: empty };
+    step(at, fix ? `Answering ${todo.length} field${todo.length === 1 ? '' : 's'} again` : `Matching ${todo.length} fields to your saved answers. The rest are answered by AI from your answers, the resume and this job.`);
+    const match = await api('POST', `/api/applications/${app.id}/autofill-match`, { fields: todo });
+    const entries = Object.entries(match.values), files = {};
+    let n = 0;
+    if (!fix) { $('bar').hidden = false; step('fill'); }
+    for (const [key, v] of entries) {
+      await checkpoint();
+      step(fix ? 'check' : 'fill', `${++n} of ${entries.length}: ${(v.label || 'field').slice(0, 60)}`);
+      if (v.file && !files[v.file]) files[v.file] = await api('GET', `/api/applications/${app.id}/files/${v.file}`);
+      const [frameId, idx] = key.split(':').map(Number);
+      await send({ type: 'frames.fill', frameId, idx, value: v.file ? { file: files[v.file] } : { value: v.value, ...(v.search ? { search: v.search } : {}) } });
+      if (!fix) $('bar').firstElementChild.style.width = (n / entries.length) * 100 + '%';
+      await sleep(120);
+    }
+    return { fields, match };
+  }
+
+  // Up to 3 more rounds until every required field has an answer. Returns the fields still left.
+  async function completeFields(app) {
+    for (let round = 1; round <= 3; round++) {
+      await checkpoint();
+      const left = (await scanAll()).filter(needsWork);
+      if (!left.length) return [];
+      step('check', `Try ${round} of 3: ${left.length} field${left.length === 1 ? '' : 's'} still need${left.length === 1 ? 's' : ''} an answer`);
+      await fillPass(app, true);
+      await sleep(600);
+    }
+    return (await scanAll()).filter(needsWork);
+  }
+
+  // Shows the application form. Ashby's Apply opens a new page: this script ends there and the new page goes on
+  // (resumeRun), so the run's place is saved before the click.
+  async function openApplication(app, submit, tries = 0) {
+    for (let attempt = tries + 1; attempt <= 3; attempt++) {
+      await checkpoint();
+      if ((await pageStatus()).form) return step('open', '', 'done');
+      step('open', attempt > 1 ? `Try ${attempt} of 3` : 'Pressing Apply');
+      await saveRun({ appId: app.id, profileId: app.profile_id, phase: 'open', tries: attempt, submit });
+      const r = (await call('openForm', [], 0))[0];
+      if (!r || r.result === 'none') break;
+      for (const end = Date.now() + 10000; Date.now() < end; await sleep(700)) if ((await pageStatus()).form) return step('open', '', 'done');
+    }
+    throw new NeedsYou('The application form did not open. Open it, then press Autofill page (or fill it in yourself).');
+  }
+
+  // The resume and cover letter made for this job, every field, a check that nothing required is empty, then
+  // Submit when `submit` is on.
+  async function completeApplication(appId, submit) {
+    const app = await api('GET', `/api/applications/${appId}`);
     step('form', `Using the resume and cover letter for ${app.job.title} at ${app.job.company}`);
     try {
-      const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
-      const fields = frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
-      if (!fields.length) throw new Error('No form fields found on this page.');
-      const todo = fields.filter((f) => !f.filled);
-      // Dropdowns that list their choices only once opened: open each and read them, so the answer is one of
-      // its real choices. A search box (places, schools) lists nothing until typed into.
-      const closed = todo.filter((f) => f.type === 'combobox' && !(f.options || []).length).slice(0, 60);
-      for (const [i, f] of closed.entries()) {
-        await checkpoint();
-        step('form', `Reading dropdown ${i + 1} of ${closed.length}: ${(f.label || '').slice(0, 50)}`);
-        const [frameId, idx] = f.key.split(':').map(Number);
-        const r = await send({ type: 'frames.options', frameId, idx }) || {};
-        f.options = r.options || [];
-        if (r.search) f.search = true;
-      }
-      step('form', `Matching ${todo.length} fields to your saved answers. The rest are answered by AI from your answers, the resume and this job.`);
-      const match = await api('POST', `/api/applications/${app.id}/autofill-match`, { fields: todo });
-      const entries = Object.entries(match.values), files = {};
-      let filled = fields.length - todo.length, n = 0;
-      $('bar').hidden = false;
-      step('fill');
-      for (const [key, v] of entries) {
-        await checkpoint();
-        step('fill', `${++n} of ${entries.length}: ${(v.label || 'field').slice(0, 60)}`);
-        if (v.file && !files[v.file]) files[v.file] = await api('GET', `/api/applications/${app.id}/files/${v.file}`);
-        const [frameId, idx] = key.split(':').map(Number);
-        const value = v.file ? { file: files[v.file] } : { value: v.value, ...(v.search ? { search: v.search } : {}) };
-        if (await send({ type: 'frames.fill', frameId, idx, value })) filled++;
-        $('bar').firstElementChild.style.width = (n / entries.length) * 100 + '%';
-        await sleep(120);
-      }
+      await saveRun({ appId, profileId: app.profile_id, phase: 'fill', submit });
+      await readResumeFirst(app);
+      const { match } = await fillPass(app, false);
       step('fill', '', 'done');
+      const left = await completeFields(app);
+      const fields = await scanAll();
+      const filled = fields.filter((f) => f.filled).length;
       await api('POST', `/api/applications/${app.id}/autofill-result`, { total: fields.length, filled });
-      note(filled === fields.length ? 'ok' : 'warn', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
-      if (match.ai.length) note('ok', 'Answered by AI from your saved answers, this job and your resume. Check these:', match.ai.map((k) => `${match.values[k].label.slice(0, 70)}: ${String(match.values[k].value).slice(0, 60)}`));
+      if (match.ai.length) note('ok', 'Answered by AI from your saved answers, this job and your resume:', match.ai.map((k) => `${match.values[k].label.slice(0, 70)}: ${String(match.values[k].value).slice(0, 60)}`));
       if (match.ai_error) note('warn', `AI answers were skipped: ${match.ai_error}`);
       if (match.unanswered.length) askForm(match.unanswered);
-      return `Autofill completed ${filled}/${fields.length}.`;
+      if (left.length) throw new NeedsYou(`${left.length} required field${left.length === 1 ? '' : 's'} could not be filled after 3 tries. Fill ${left.length === 1 ? 'it' : 'them'} in and submit yourself:`, left.map((f) => (f.label || f.type).slice(0, 80)));
+      step('check', '', 'done');
+      if (!submit) {
+        note('ok', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
+        return `Autofill completed ${filled}/${fields.length}.`;
+      }
+      return await submitApplication(app);
     } finally {
       send({ type: 'real.detach' }).catch(() => {}); // removes Chrome's "debugging" bar
     }
+  }
+
+  async function submitted(app, text) {
+    await send({ type: 'run.clear' });
+    await api('PUT', `/api/applications/${app.id}`, { status: 'applied' }).catch(() => {});
+    if (runState) step('submit', text, 'done');
+    note('ok', `Application submitted. ${text}`);
+    return `Application submitted: ${app.job.title} at ${app.job.company}.`;
+  }
+  // A CAPTCHA window or an emailed code: the person does it; the run waits up to 10 minutes for the success message.
+  async function waitForYou(app, check) {
+    const what = check === 'captcha' ? 'Complete the security check on the page' : 'Enter the code the site sent to your email';
+    step('submit', `${what}, then press Submit if it is still there. Waiting for you.`);
+    note('warn', `${what}. Bid Assistant waits and notes the application once it goes through.`);
+    send({ type: 'notify', title: 'Bid Assistant needs you', message: `${what}: ${app.job.title} at ${app.job.company}`, focus: true });
+    for (const end = Date.now() + 10 * 60000; Date.now() < end; await sleep(1500)) {
+      await checkpoint();
+      const st = await pageStatus();
+      if (st.success) return submitted(app, st.success);
+    }
+    throw new NeedsYou('No confirmation within 10 minutes. Check the page and submit it yourself.');
+  }
+  // Submit, then read what the page says: success, a check for a person, or fields to fix (fixed and sent again,
+  // 3 tries). With no clear answer it does not press Submit again: a second press could send the application twice.
+  async function submitApplication(app, tries = 0) {
+    for (let attempt = tries + 1; attempt <= 3; attempt++) {
+      await checkpoint();
+      let st = await pageStatus();
+      if (st.success) return submitted(app, st.success);
+      if (st.check) return waitForYou(app, st.check);
+      if (st.submitFrame === null) throw new NeedsYou('No Submit button was found on this page. Check the form and submit it yourself.');
+      step('submit', attempt > 1 ? `Try ${attempt} of 3` : 'Pressing Submit');
+      await saveRun({ appId: app.id, profileId: app.profile_id, phase: 'submit', tries: attempt, submit: true });
+      const r = ((await call('submitForm', [], st.submitFrame))[0] || {}).result;
+      if (r !== 'clicked') {
+        step('check', 'The Submit button is not ready yet');
+        await completeFields(app);
+        continue;
+      }
+      let fix = false;
+      for (const end = Date.now() + 30000; Date.now() < end;) {
+        await sleep(1000);
+        st = await pageStatus();
+        if (st.success) return submitted(app, st.success);
+        if (st.check) return waitForYou(app, st.check);
+        if ((st.errors.length || st.invalid) && !st.busy) { fix = true; break; }
+        if (st.submitFrame === null && !st.form && !st.busy) break; // the form went away without a message
+      }
+      if (!fix) {
+        throw new NeedsYou(st.form ? 'Submit was pressed but the page shows no confirmation and no errors. Check the page: it may need you.'
+          : 'The form closed after Submit but no confirmation was found. Check the page to see whether it went through.');
+      }
+      step('check', `The form asked for changes: ${st.errors.slice(0, 2).join('; ') || 'some fields are marked'}`);
+      await completeFields(app);
+    }
+    const st = await pageStatus();
+    throw new NeedsYou('The application did not go through after 3 tries. Fix these on the form and submit it yourself:', st.errors.slice(0, 8));
+  }
+
+  // Auto apply after the resume is made: open the form, fill, check, submit (Settings: Auto apply).
+  async function applyFlow(appId) {
+    const app = await api('GET', `/api/applications/${appId}`);
+    const submit = settings.auto_submit !== false;
+    await openApplication(app, submit);
+    return completeApplication(appId, submit);
+  }
+
+  // Autofill page: the application that matches this page (findApp); fill and check, no Submit.
+  async function autofill(appId) {
+    if (!appId) {
+      const found = await findApp();
+      if (!found.application) {
+        askResume(found.choices);
+        throw new NeedsConfirm(found.choices.length ? 'No resume matches this page by its job link, company or role. Choose the job this form is for below.' : 'This profile has no generated resume yet. Generate one for this job first.');
+      }
+      appId = found.application.id;
+    }
+    return completeApplication(appId, false);
+  }
+
+  // A run that a new page interrupted (Apply opened the form on a new page, or the form reloaded after Submit)
+  // carries on here.
+  async function resumeRun() {
+    const saved = await send({ type: 'run.get' }).catch(() => null);
+    if (!saved || !saved.appId || Date.now() - saved.at > 15 * 60000) return;
+    await sleep(1500); // let the new page draw its form
+    if (saved.phase === 'submit') {
+      let st = await pageStatus();
+      for (let i = 0; i < 6 && !st.success; i++) { await sleep(1000); st = await pageStatus(); }
+      if (st.success) {
+        await send({ type: 'run.clear' });
+        const app = await api('PUT', `/api/applications/${saved.appId}`, { status: 'applied' }).catch(() => null);
+        send({ type: 'notify', title: 'Bid Assistant', message: `Application submitted${app ? `: ${app.job.title} at ${app.job.company}` : ''}.` });
+        await toggle(true);
+        return note('ok', `Application submitted. ${st.success}`);
+      }
+    }
+    await toggle(true);
+    if (runState) return;
+    if (saved.profileId && [...$('profile').options].some((o) => Number(o.value) === saved.profileId)) $('profile').value = saved.profileId;
+    run(saved.submit ? 'resume' : 'resumeFill', async () => {
+      if (saved.phase === 'open') {
+        step('open', 'Waiting for the form on the new page');
+        for (const end = Date.now() + 12000; Date.now() < end && !(await pageStatus()).form;) await sleep(700);
+        await openApplication({ id: saved.appId, profile_id: saved.profileId }, saved.submit, saved.tries || 0);
+      }
+      if (saved.phase === 'submit') {
+        const app = await api('GET', `/api/applications/${saved.appId}`);
+        const st = await pageStatus();
+        // Sent again only when the form came back asking for changes: otherwise it may have gone through.
+        if (!st.errors.length && !st.invalid) throw new NeedsYou('The page reloaded after Submit without a confirmation. Check whether the application went through.');
+        step('submit', 'The form came back asking for changes');
+        await completeFields(app);
+        return submitApplication(app, saved.tries || 1);
+      }
+      return completeApplication(saved.appId, saved.submit);
+    });
   }
 
   // No resume matched the page: the person picks the job this form is for. The choice is remembered for this tab.
@@ -724,7 +924,9 @@
 
   async function run(plan, fn) {
     if (runState) return;
-    runState = { paused: false, stopped: false, appId: null, steps: PLAN[plan].map((id) => ({ id, state: '', detail: '' })) };
+    // Without Submit (Settings: Auto apply), Auto apply stops after the check and you submit yourself.
+    const ids = PLAN[plan].filter((id) => id !== 'submit' || settings.auto_submit !== false);
+    runState = { paused: false, stopped: false, appId: null, steps: ids.map((id) => ({ id, state: '', detail: '' })) };
     renderSteps(); $('notes').textContent = ''; $('bar').hidden = true; $('bar').firstElementChild.style.width = '0';
     $('idle').hidden = true; $('running').hidden = false; $('dot').hidden = false; $('profile').disabled = true; $('paste').hidden = true;
     $('pause').textContent = 'Pause'; $('stop').disabled = false;
@@ -739,8 +941,13 @@
       runState.steps.forEach((s) => { if (s.state === 'active') s.state = 'fail'; });
       if (e instanceof Stopped) note('warn', 'Stopped.');
       else if (e instanceof NeedsConfirm) note('warn', e.message);
+      else if (e instanceof NeedsYou) {
+        note('warn', e.message, e.items);
+        send({ type: 'notify', title: 'Bid Assistant needs you', message: `${e.message}${e.items.length ? ' ' + e.items.slice(0, 3).join('; ') : ''}`.slice(0, 250), focus: true });
+      }
       else { note('err', e.message); send({ type: 'notify', title: 'Bid Assistant stopped', message: e.message.slice(0, 200) }); }
     } finally {
+      send({ type: 'run.clear' }).catch(() => {}); // a page that loads later must not pick this run up again
       runState.paused = false;
       renderSteps();
       runState = null;
@@ -761,16 +968,17 @@
   // The backend runs on this computer, so it opens the folder in File Explorer.
   $('folder').onclick = () => { if (pageApp) api('POST', `/api/applications/${pageApp.id}/open-folder`).catch((e) => note('err', e.message)); };
   // Autofill attaches exactly the resume this run made.
-  $('auto').onclick = () => run('auto', async () => { await fresh(); const id = await generate('auto'); return 'Resume generated successfully. ' + await autofill(id); });
+  $('auto').onclick = () => run('auto', async () => { await fresh(); const id = await generate('auto'); return applyFlow(id); });
   $('pasteGo').onclick = () => {
     const { id, profileId, auto } = pending;
     run(auto ? 'pasteAuto' : 'pasteGen', async () => {
       await api('POST', `/api/applications/${id}/draft`, { text: $('pasteText').value });
       await finish(id, profileId);
       $('pasteText').value = '';
-      return 'Resume generated successfully.' + (auto ? ' ' + await autofill(id) : '');
+      return auto ? applyFlow(id) : 'Resume generated successfully.';
     });
   };
+  resumeRun().catch(() => {});
   $('copyPrompt').onclick = async () => {
     try {
       const r = await api('GET', `/api/applications/${pending.id}/draft-request`);
