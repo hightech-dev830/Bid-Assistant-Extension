@@ -105,7 +105,8 @@
       <select id="profile" aria-label="Profile"></select>
       <div id="idle"><button class="btn main" id="auto">${I.bolt}Auto apply<small>Generate + autofill</small></button>
         <div class="duo"><button class="btn soft" id="gen">Generate resume</button><button class="btn soft" id="fill">Autofill page</button></div>
-        <button class="btn line" id="preview" hidden>Preview resume</button></div>
+        <button class="btn line" id="shoot" title="Take a new picture of this job page and save it with this job's resume files">Capture job page</button>
+        <div class="duo" id="pack" hidden><button class="btn line" id="preview">Preview resume</button><button class="btn line" id="folder">Open folder</button></div></div>
       <ol class="run" id="steps" aria-live="polite"></ol>
       <div class="bar" id="bar" hidden><div></div></div>
       <div class="duo" id="running" hidden><button class="btn soft" id="pause">Pause</button><button class="btn line" id="stop">Stop</button></div>
@@ -237,20 +238,34 @@
     const p = profiles.find((x) => x.id === Number($('profile').value));
     const ready = p && !p.problems.length;
     $('auto').disabled = $('gen').disabled = !ready;
-    $('fill').disabled = !p;
+    $('fill').disabled = $('shoot').disabled = !p;
     if (p && !ready) note('warn', 'This profile is not ready to generate resumes:', p.problems);
     showPreview();
   }
-  // Preview opens the latest generated resume of the selected profile as a PDF in a new tab.
+  // The selected profile's applications to the job on this page, newest first.
+  async function jobApps() {
+    const profileId = Number($('profile').value);
+    if (!profileId || !job.url) return [];
+    const found = await api('GET', `/api/applications?profile_id=${profileId}&page_size=20&q=${encodeURIComponent(job.url)}`);
+    return found.items.filter((a) => a.job.url === job.url);
+  }
+  // Preview opens the resume generated for the job on this page (selected profile) as a PDF in a new tab.
+  let pageApp = null, previewSeq = 0;
   async function showPreview() {
-    const { lastApp } = await chrome.storage.local.get('lastApp');
-    const mine = lastApp && lastApp.profileId === Number($('profile').value);
-    $('preview').hidden = !mine;
-    if (mine) $('preview').title = `Open the resume for ${[lastApp.title, lastApp.company].filter(Boolean).join(' at ')}`;
+    const seq = ++previewSeq;
+    let app = null;
+    try { app = (await jobApps()).find((a) => a.resume_name) || null; } catch (e) { /* no backend: no preview */ }
+    if (seq !== previewSeq) return; // a newer check (profile switched) won
+    pageApp = app;
+    $('pack').hidden = !app;
+    if (app) {
+      $('preview').title = `Open the resume made for this job on ${app.created_at.slice(0, 10)}: ${app.resume_name}`;
+      $('folder').title = `Show the resume pack in File Explorer: ${app.output_dir}`;
+    }
   }
   async function load() {
     $('notes').textContent = '';
-    ['auto', 'gen', 'fill'].forEach((id) => { $(id).disabled = true; });
+    ['auto', 'gen', 'fill', 'shoot'].forEach((id) => { $(id).disabled = true; });
     const { token } = await chrome.storage.local.get('token');
     if (!token) return note('warn', 'Open the dashboard and log in first.');
     try {
@@ -356,7 +371,13 @@
   // One 1920x1080 JPEG (base64) of the screen with the job title on it. When the title is off screen the page
   // is scrolled to it first. When the visible page is shorter than 1920x1080 allows, the strip below is taken
   // as a second picture and joined on (fixed bars hidden for it so they do not repeat).
+  // Works with the tab behind others too (the background captures it through the debugger then).
+  let capturing = false;
   async function captureJob() {
+    if (capturing) throw new Error('a picture is already being taken');
+    capturing = true;
+    // First, so a debugging bar shown for a background tab has resized the page before it is measured.
+    try { await send({ type: 'capture.begin' }); } catch (e) { capturing = false; throw e; }
     const title = titleElement();
     const el = scrollerOf(title), doc = el === (document.scrollingElement || document.documentElement);
     const box = { x: 0, y: 0, w: document.documentElement.clientWidth, h: innerHeight };
@@ -369,14 +390,13 @@
         // Already in the top part of the screen: take the screen as it is.
         if (r.top < 0 || r.top > innerHeight * 0.45) go(el.scrollTop + r.top - Math.min(140, innerHeight * 0.15));
       }
-      await send({ type: 'capture.begin' });
       const need = box.w * SHOT_H / SHOT_W; // page height that fills the picture at full width
       for (let top = el.scrollTop; parts.length < 3; top += box.h) {
         if (parts.length) go(top);
         await sleep(parts.length ? 650 : 350); // the browser allows two captures a second; images load meanwhile
         const at = Math.round(el.scrollTop);
         if (parts.length && at <= parts[parts.length - 1]) break; // the end of the page
-        if (!(await send({ type: 'capture.shot' }))) throw new Error('the tab must stay in front while it is captured');
+        if (!(await send({ type: 'capture.shot' }))) throw new Error('the browser did not give a picture of this tab');
         parts.push(at);
         // Only a page that scrolls as a whole can be joined; an inner panel is fitted from one picture.
         if (!doc || at - parts[0] + box.h >= need) break;
@@ -393,7 +413,31 @@
       for (const [n, v] of hidden) n.style.visibility = v;
       go(start);
       host.style.visibility = '';
+      capturing = false;
+      send({ type: 'capture.end' }).catch(() => {}); // frees the tab from the debugger after a failure too
     }
+  }
+  const saveShot = (id, b64) => api('POST', `/api/applications/${id}/screenshot`, { b64 });
+  // When the browser gives no picture of a tab behind others, take it once the user comes back to the tab.
+  function captureWhenBack(id) {
+    const back = async () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', back);
+      await sleep(800); // let the page paint first
+      try {
+        const r = await saveShot(id, await captureJob());
+        note('ok', 'Job page picture saved to ' + r.path);
+      } catch (e) { note('warn', `No picture of the job page: ${e.message}. Use Capture job page to try again.`); }
+    };
+    document.addEventListener('visibilitychange', back);
+  }
+  // Capture job page: a new picture of this page for this profile's latest application to this job.
+  async function captureNow() {
+    const apps = await jobApps();
+    const app = apps.find((x) => x.resume_name) || apps[0]; // the one with a resume, not a later failed run
+    if (!app) throw new Error('This profile has no application for this job yet. Generate a resume first: the picture is saved with its files.');
+    const r = await saveShot(app.id, await captureJob());
+    note('ok', 'Job page picture saved to ' + r.path);
   }
 
   async function generate(mode) {
@@ -403,8 +447,11 @@
     if (!job.company) throw new Error('Enter the company name above, then try again.');
     if (job.is_remote !== true) await confirmOnce('remote ' + job.url, job.is_remote === false ? 'This role does not look remote.' : 'This page does not confirm the role is remote.');
     step('save', 'Taking a picture of the job page');
-    let shot = null;
-    try { shot = await captureJob(); } catch (e) { note('warn', `No picture of the job page: ${e.message}.`); }
+    let shot = null, later = false;
+    try { shot = await captureJob(); } catch (e) {
+      if (document.hidden) { later = true; note('warn', 'The job page picture will be taken when you come back to this tab.'); }
+      else note('warn', `No picture of the job page: ${e.message}. Use Capture job page to try again.`);
+    }
     step('save');
     const started = await api('POST', '/api/applications/start', { job, profile_id: profileId, mode });
     const id = started.application.id;
@@ -413,7 +460,8 @@
       await confirmOnce('again ' + job.url + profileId, `This profile already has an application for this job (${started.duplicate.created_at.slice(0, 10)}).`);
     }
     // Saved in the folder the resume files go to.
-    if (shot) await api('POST', `/api/applications/${id}/screenshot`, { b64: shot }).catch((e) => note('warn', `The job page picture was not saved: ${e.message}`));
+    if (shot) await saveShot(id, shot).catch((e) => note('warn', `The job page picture was not saved: ${e.message}`));
+    else if (later) captureWhenBack(id);
     if (apiDraft()) {
       // One backend run: first draft, final resume, files. A failed draft can still be pasted by hand.
       try { return await finish(id, profileId, true); } catch (e) {
@@ -643,10 +691,15 @@
   const fresh = async () => { showJob(); if (pending) { await api('DELETE', `/api/applications/${pending.id}`).catch(() => {}); pending = null; } };
   $('gen').onclick = () => run('gen', async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
   $('fill').onclick = () => run('fill', autofill);
-  $('preview').onclick = async () => {
-    const { lastApp } = await chrome.storage.local.get('lastApp');
-    if (lastApp) send({ type: 'openPreview', id: lastApp.id }).catch((e) => note('err', e.message));
+  $('shoot').onclick = async () => {
+    if (runState) return;
+    $('shoot').disabled = true;
+    $('notes').textContent = '';
+    try { await captureNow(); } catch (e) { note('err', `No picture of the job page: ${e.message}`); } finally { $('shoot').disabled = false; }
   };
+  $('preview').onclick = () => { if (pageApp) send({ type: 'openPreview', id: pageApp.id }).catch((e) => note('err', e.message)); };
+  // The backend runs on this computer, so it opens the folder in File Explorer.
+  $('folder').onclick = () => { if (pageApp) api('POST', `/api/applications/${pageApp.id}/open-folder`).catch((e) => note('err', e.message)); };
   $('auto').onclick = () => run('auto', async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
   $('pasteGo').onclick = () => {
     const { id, profileId, auto } = pending;

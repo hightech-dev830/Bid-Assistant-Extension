@@ -71,8 +71,9 @@ async function applicationsPage() {
     <div class="tools"><div class="search">${icon('search')}<input id="q" type="search" aria-label="Search applications" placeholder="Search title, company, link, resume or description" value="${esc(f.q)}"></div>
       <select id="fStatus" aria-label="Status">${options([['', 'All statuses'], ...list.statuses.map((s) => [s, cap(s)])], f.status)}</select>
       <select id="fProfile" aria-label="Profile">${options([[0, 'All profiles'], ...profiles.map((p) => [p.id, p.name])], f.profile_id)}</select><span class="sub">${list.total} result${list.total === 1 ? '' : 's'}</span></div>
-    <div id="app-body">${list.items.length ? `<table><thead><tr>${['Date', 'Job', 'Company', 'Profile', 'Resume', 'Autofill', 'Mode', 'Status'].map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>
+    <div id="app-body">${list.items.length ? `<table><thead><tr>${['Date', 'Job', 'Company', 'Profile', 'Resume', '', 'Autofill', 'Mode', 'Status'].map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>
       ${list.items.map((a) => `<tr data-id="${a.id}" tabindex="0"><td>${day(a.applied_at || a.created_at)}</td><td class="wide"><b>${esc(a.job.title)}</b></td><td>${esc(a.job.company)}</td><td>${esc(a.profile_name)}</td><td>${esc(a.resume_name || 'None')}</td>
+        <td>${a.resume_name ? `<button class="btn line sm" data-preview="${a.id}" title="Open the resume made for this job">Preview</button>` : ''}</td>
         <td>${a.autofill_total ? `${a.autofill_filled} of ${a.autofill_total} fields` : 'Not run'}</td><td>${esc(cap(a.mode))}</td><td>${pill(a.status)}</td></tr>`).join('')}</tbody></table>`
     : filtered ? '<div class="blank"><p>No applications match these filters.</p><button class="btn soft" id="clear">Clear filters</button></div>'
       : `<div class="empty"><div><h2>No applications yet</h2><p>Open any job posting and press Auto apply. Every bid is saved here with the resume, autofill result and status.</p><a class="btn soft" href="#dashboard">Check your setup</a></div>
@@ -87,7 +88,11 @@ async function applicationsPage() {
   $('#next').onclick = () => go({ page: f.page + 1 });
   $$('tbody tr').forEach((tr) => {
     tr.onclick = () => guard(applicationDialog)(tr.dataset.id, list.statuses);
-    tr.onkeydown = (e) => { if (e.key === 'Enter') tr.onclick(); };
+    tr.onkeydown = (e) => { if (e.key === 'Enter' && e.target === tr) tr.onclick(); };
+  });
+  // The resume PDF of one application, without opening its details.
+  $$('[data-preview]').forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); window.open(chrome.runtime.getURL(`dashboard/preview.html?app=${b.dataset.preview}`), '_blank'); };
   });
 }
 
@@ -104,7 +109,8 @@ async function applicationDialog(id, statuses) {
     ${block('Resume', a.resume_json && [a.resume_json.headline, a.resume_json.summary, ...(a.resume_json.experience || []).map((j) => `${j.title}, ${j.company} (${j.start_date} to ${j.end_date})\n${(j.bullets || []).map((b) => '- ' + b).join('\n')}`)].filter(Boolean).join('\n\n'))}
     ${block('Job description', a.job.description)}
     ${block('History', a.events.map((e) => `${when(e.created_at)}  ${cap(e.type)}${e.detail.to ? ` (${e.detail.from} to ${e.detail.to})` : ''}`).join('\n'))}
-    <div class="btns"><button class="btn" id="dSave">Save changes</button>${a.files.some((k) => k.startsWith('resume_')) ? '<button class="btn soft" id="dPreview">Preview resume</button>' : ''}<button class="btn line" data-close>Close</button><button class="btn danger" id="dDelete">${icon('trash')}Delete record</button></div>`);
+    <div class="btns"><button class="btn" id="dSave">Save changes</button>${a.files.some((k) => k.startsWith('resume_')) ? '<button class="btn soft" id="dPreview">Preview resume</button>' : ''}${a.output_dir ? '<button class="btn soft" id="dFolder">Open folder</button>' : ''}<button class="btn line" data-close>Close</button><button class="btn danger" id="dDelete">${icon('trash')}Delete record</button></div>`);
+  if ($('#dFolder')) $('#dFolder').onclick = () => api('POST', `/api/applications/${id}/open-folder`).catch((e) => toast(e.message, 'err'));
   if ($('#dPreview')) $('#dPreview').onclick = () => window.open(chrome.runtime.getURL(`dashboard/preview.html?app=${id}`), '_blank');
   $('#dSave').onclick = guard(async () => { await api('PUT', `/api/applications/${id}`, { status: $('#dStatus').value, notes: $('#dNotes').value }); m.close(); toast('Changes saved'); await applicationsPage(); });
   $('#dDelete').onclick = guard(async () => { if (!confirm('Delete this record? The saved files stay on disk.')) return; await api('DELETE', `/api/applications/${id}`); m.close(); await applicationsPage(); });

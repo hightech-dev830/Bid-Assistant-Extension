@@ -47,21 +47,64 @@ async function font(name) {
 
 // Picture of a job posting: the page scrolls itself (main.js) and asks for one picture of the visible part
 // per position; the pictures are then joined and fitted into one JPEG of a fixed size (1920x1080).
+// The tab in front of its window is captured as shown. A tab behind others (the user moved on) is captured
+// through the debugger, which renders it without bringing it to the front; Chrome shows its "debugging"
+// bar meanwhile, so it is attached before the page measures itself and detached right after.
 const shots = new Map(); // tabId -> data URLs
-async function captureShot(sender) {
-  const tab = await chrome.tabs.get(sender.tab.id);
-  if (!tab.active) return false; // only the visible tab of a window can be captured
-  for (let i = 0; i < 3; i++) {
+const debugged = new Set(); // tabs this worker attached the debugger to
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+chrome.debugger.onDetach.addListener((source) => debugged.delete(source.tabId));
+async function beginShots(sender) {
+  const tabId = sender.tab.id;
+  shots.set(tabId, []);
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.active && !debugged.has(tabId)) {
     try {
-      shots.get(tab.id).push(await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }));
-      return true;
-    } catch (e) { await new Promise((r) => setTimeout(r, 700)); } // two captures a second at most
+      await chrome.debugger.attach({ tabId }, '1.3');
+      debugged.add(tabId);
+      await wait(400); // the debugging bar can resize the page: let it settle before the page measures itself
+    } catch (e) { /* another debugger holds the tab: captureShot fails and the page tries again later */ }
   }
-  return false;
+  return true;
+}
+async function endShots(sender) {
+  const tabId = sender.tab.id;
+  shots.delete(tabId);
+  if (debugged.delete(tabId)) await chrome.debugger.detach({ tabId }).catch(() => {});
+  return true;
+}
+async function debuggerShot(tabId) {
+  if (!debugged.has(tabId)) {
+    await chrome.debugger.attach({ tabId }, '1.3');
+    debugged.add(tabId);
+  }
+  const shot = await Promise.race([
+    chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'png' }),
+    wait(10000).then(() => { throw new Error('timed out'); }),
+  ]);
+  return 'data:image/png;base64,' + shot.data;
+}
+async function captureShot(sender) {
+  const tabId = sender.tab.id;
+  const list = shots.get(tabId);
+  if (!list) return false;
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.active) {
+    for (let i = 0; i < 3; i++) {
+      try {
+        list.push(await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' }));
+        return true;
+      } catch (e) { await wait(700); } // two captures a second at most
+    }
+  }
+  try {
+    list.push(await debuggerShot(tabId));
+    return true;
+  } catch (e) { return false; }
 }
 async function stitchShots({ parts, box, viewWidth, out }, sender) {
   const urls = shots.get(sender.tab.id) || [];
-  shots.delete(sender.tab.id);
+  await endShots(sender);
   if (!urls.length || urls.length !== parts.length) return null;
   const images = await Promise.all(urls.map(async (u) => createImageBitmap(await (await fetch(u)).blob())));
   const k = images[0].width / viewWidth; // screen pixels per page pixel
@@ -104,8 +147,9 @@ const handlers = {
   // A hotkey pressed in any frame of a page: the panel lives in its top frame.
   hotkey: (m, sender) => chrome.tabs.sendMessage(sender.tab.id, { type: 'panel.hotkey', action: m.action }, { frameId: 0 }).catch(() => false),
   font: (m) => font(m.name),
-  'capture.begin': (m, sender) => { shots.set(sender.tab.id, []); return true; },
+  'capture.begin': (m, sender) => beginShots(sender),
   'capture.shot': (m, sender) => captureShot(sender),
+  'capture.end': (m, sender) => endShots(sender),
   'capture.stitch': stitchShots,
   // Options of a dropdown that lists them only once it is opened.
   'frames.options': async (m, sender) => {
