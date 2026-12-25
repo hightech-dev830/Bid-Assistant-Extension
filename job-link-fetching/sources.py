@@ -75,6 +75,13 @@ class Http:
         self.limits: dict[str, RateLimit] = {}
         self.lock = threading.Lock()
 
+    def reset_routes(self) -> None:
+        """Forget which sites were switched to the other route and whether the proxy is down: after a
+        network outage, read every site the usual way again."""
+        with self.lock:
+            self.switched.clear()
+            self.proxy_answered, self.proxy_failures, self.proxy_dead = False, 0, False
+
     def close(self) -> None:
         self.direct.close()
         if self.proxied:

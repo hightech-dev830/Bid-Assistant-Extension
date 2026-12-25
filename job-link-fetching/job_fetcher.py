@@ -311,7 +311,34 @@ def fetch_list(http: Http, source_name: str, board: str, name: str) -> dict:
     return {"jobs": jobs, "cached": None}
 
 
+# Errors of a network outage (no DNS, no route, the proxy down), not of the site: worth trying again later.
+NETWORK_ERRORS = ("getaddrinfo", "ConnectError", "ConnectTimeout", "ProxyError", "RemoteProtocolError", "ReadError",
+                  "timed out", "Network is unreachable")
+RETRY_WAITS = (60, 180)  # seconds to wait before each new try of the lists that failed that way
+
+
 def fetch_all(http: Http, plan: list[tuple[str, str, str]]) -> tuple[dict, dict]:
+    """Every list, then the lists that failed for network reasons again after a pause (a short outage of
+    this PC's internet or of the proxy would otherwise fail the whole run)."""
+    results, errors = _fetch_pass(http, plan)
+    for wait in RETRY_WAITS:
+        again = [(s, b, n) for s, b, n in plan if any(e in errors.get((s, b), "") for e in NETWORK_ERRORS)]
+        if not again:
+            break
+        log.warning("%d job lists could not connect (this PC's internet or the proxy was down): trying them again in %ds",
+                    len(again), wait)
+        time.sleep(wait)
+        http.reset_routes()
+        retried, still = _fetch_pass(http, again, quiet=True)
+        for key in retried:
+            errors.pop(key, None)
+        results.update(retried)
+        errors.update(still)
+        log.info("    retry: %d of %d job lists read%s", len(retried), len(again), f", {len(still)} still failing" if still else "")
+    return results, errors
+
+
+def _fetch_pass(http: Http, plan: list[tuple[str, str, str]], quiet: bool = False) -> tuple[dict, dict]:
     """results[(source, board)] = {"jobs": [...]} for every list read; errors[(source, board)] = text."""
     results, errors, gone = {}, {}, set()
     remaining = Counter(s for s, _, _ in plan)
@@ -333,9 +360,9 @@ def fetch_all(http: Http, plan: list[tuple[str, str, str]]) -> tuple[dict, dict]
             except Exception as exc:
                 errors[(source, board)] = str(exc)[:300]
             remaining[source] -= 1
-            if remaining[source] == 0:
+            if remaining[source] == 0 and not quiet:
                 _log_source_read(source, plan, results, errors, per_source[source])
-            if done % 200 == 0 and done < len(plan):
+            if done % 200 == 0 and done < len(plan) and not quiet:
                 log.info("    ... %d/%d job lists read", done, len(plan))
     return results, errors
 

@@ -33,7 +33,6 @@ base-power                            # Base Power Company
 baseten                               # Baseten
 benchling                             # Benchling
 benevity                              # Benevity
-bettercloud                           # BetterCloud, Inc.
 bjakcareer                            # BJAK
 bland                                 # Bland
 braintrust                            # Braintrust

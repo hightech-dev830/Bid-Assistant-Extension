@@ -40,7 +40,6 @@ albert-bartlett                  # Albert Bartlett
 albireo-energy                   # Albireo Energy
 alex-staff-agency-careers        # Alex Staff Agency Careers
 alexander-dennis                 # Alexander Dennis
-algaecal                         # Algaecal
 algahwaalarabiya                 # Algahwaalarabiya
 alispa                           # Alispa
 allucent                         # Allucent
