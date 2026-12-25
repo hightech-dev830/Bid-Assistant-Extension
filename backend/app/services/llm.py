@@ -400,6 +400,7 @@ Where answers come from, in this order:
 
 Rules for common questions, unless a saved answer says otherwise:
 - Voluntary self-identification (gender, race or ethnicity, Hispanic/Latino, veteran, disability, sexual orientation, pronouns): follow the saved answer's meaning and pick the option that says the same thing in its own words (a saved "Asian" matches "Asian", "Asian (Not Hispanic or Latino)", "East Asian" or "South Asian"; a saved "He/him" matches "He/Him/His"). With no saved answer, choose the decline option.
+- Work authorization, in any wording ("authorized" or "authorised", in the U.S. or "in the country you wish to work in", "without the need for visa sponsorship"): "Yes", the candidate is a U.S. citizen. Needing sponsorship now or later, or ongoing employer support to keep the right to work (visa renewals, work permits): "No". Saved answers decide if they say otherwise.
 - Located in / living in / based in a country or state: from the candidate's location.
 - Worked for this company before (employee, intern, contractor, vendor, affiliate, any of its subsidiaries): "No", or the option saying they never worked there, unless the resume shows that company.
 - Related to or referred by an employee: "No"; a "who referred you" text box: "N/A".
@@ -412,11 +413,13 @@ Rules for common questions, unless a saved answer says otherwise:
 - Confirming that they understand or accept something about the role (unpaid or volunteer, contract, schedule, an in-person period, background check, drug test): the positive option. Commitments to meetings, schedules or time zones: "Yes".
 - Hours per week or how much time they can commit: the most offered (full-time, 40+).
 - Non-compete, non-solicitation or similar agreements: "No".
+- Current or most recent employer, job title or workplace ("Where have you most recently worked?"): the latest role on the resume (current_company and current_title in CANDIDATE).
 - "Do you have experience with ...?" as Yes/No: "Yes".
 - Years with a skill or tool: a whole number worked out from the resume dates of the roles that use it.
 - Questions about the candidate's experience, skills, work, projects or motivation, written as text: answer from the resume and the job. Short text box: one short, direct line. Larger text box: 2 to 4 clear sentences in the first person, specific and backed by the resume; no markdown, no greeting, no sign-off.
 - Salary or pay: the saved number; with ranges as options, the range that contains it.
 - Open questions are always answered, never null: why this company or role, why are you excited or interested, what draws you here, tell us about yourself, what makes you a fit, a project you are proud of, additional information, "anything else you want to share", a short cover note. Use the resume and the job; for "anything else" give one or two sentences on fit and enthusiasm.
+- Written answers speak for the candidate with confidence. Never answer "None", "N/A", "I have not..." or with a disclaimer: draw on the closest work in the resume (its employers, projects, scope and results) and describe it in the terms the question uses. "Which X companies have you worked at": the resume employers that fit, comma-separated.
 - Never invent licenses, clearances, degrees, employers, dates or personal details (birth date, ID numbers, addresses not given), or links the candidate data does not give (LinkedIn, GitHub, portfolio, website). Those, and only those, get null when unknown.
 - Every other question gets an answer, and a question marked "required" always does: choose the option or write the answer the candidate would most likely give.
 

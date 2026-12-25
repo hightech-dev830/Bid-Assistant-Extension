@@ -31,6 +31,8 @@ DEFAULT_SETTINGS = {
     # "" provider = step 2's provider; "" model = that provider's light model (llm.LIGHT_MODELS).
     "autofill_provider": "",
     "autofill_model": "",
+    # Auto apply presses Submit itself once every required field is filled (and checks for the success message).
+    "auto_submit": True,
     # Proxy for the API calls and the Claude Code session (not for the DeepSeek web chat, which runs in the browser).
     "proxy_enabled": False,
     "proxy_url": "",                   # http://host:port or socks5://host:port

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Answer, Profile
 from .catalog import PATTERNS, ui_type
-from .resume_utils import is_current, years_of_experience
+from .resume_utils import _month, is_current, years_of_experience
 from .text import norm
 
 MATCH_THRESHOLD = 0.8
@@ -64,7 +64,10 @@ PROFILE_RULES = [
     (r"\be ?mail\b", "email"), (r"\b(phone|mobile|telephone)\b", "phone"),
     (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|website|personal site", "website"),
     (r"street|address line 1|^address$|mailing address", "address"),
-    (r"current (company|employer)", "current_company"), (r"current (job )?(title|role|position)", "current_title"),
+    # The latest role on this job's resume: "Current job title", "Most recent employer", "Where have you most recently worked?"
+    (r"(current|present|most recent|latest|last|previous) (job )?(title|role|position)", "current_title"),
+    (r"(current|present|most recent|latest|last|previous) (company|employer|workplace|job)|(most recent(ly)?|last|latest) (worked|employed)"
+     r"|where (do|did|have) you (currently |most recently |recently |last )?(work|worked)|who is your (current )?employer", "current_company"),
     (r"^(total )?years of (total |professional |work )?experience$", "years"),
     (r"\bcity\b", "city"), (r"^state\b|state province|\bprovince\b", "state"), (r"\bzip\b|postal", "zip"), (r"^country\b", "country"),
     (r"^(current )?location\b|where are you (based|located)", lambda i: ", ".join(x for x in (i.get("city"), i.get("state"), i.get("country")) if x)),
@@ -90,6 +93,9 @@ def _profile_value(field: dict, info: dict) -> str:
         return ""
     for pattern, getter in PROFILE_RULES:
         if re.search(pattern, label):
+            # "Why are you leaving your current role?" asks for an answer, not the job title.
+            if getter in ("current_title", "current_company") and re.search(r"\b(why|how|reason|leav\w*|describe|tell|explain|duties|responsibilit\w*|size|industry)\b", label):
+                continue
             return str((getter(info) if callable(getter) else info.get(getter)) or "")
     return ""
 
@@ -238,8 +244,10 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
     from the saved answers, the resume and the job. Its answers fill this form only: they are not saved."""
     info = dict(profile.info or {})
     if history:
-        latest = next((j for j in history if is_current(j)), None)
-        info["current_company"], info["current_title"] = (latest["company"], latest["title"]) if latest else ("", history[0]["title"])
+        # The current role, else the one that ended last.
+        latest = next((j for j in history if is_current(j)), None) or max(
+            history, key=lambda j: _month(j.get("end_date")) or _month(j.get("start_date")) or 0)
+        info["current_company"], info["current_title"] = latest.get("company", ""), latest.get("title", "")
         info["years"] = years_of_experience(history)
     bank = db.query(Answer).filter(Answer.user_id == profile.user_id,
                                    (Answer.profile_id == profile.id) | (Answer.profile_id.is_(None))).all()
@@ -306,8 +314,15 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
                     values[f["key"]] = entry
                     ai_keys.append(f["key"])
 
+        def ask(qs: list[dict]) -> dict:
+            """One retry: a busy Claude Code session or a reply that is not JSON usually works the second time."""
+            try:
+                return ai(qs, candidate, saved)
+            except Exception:
+                return ai(qs, candidate, saved)
+
         try:
-            apply(ai(questions, candidate, saved), asks)
+            apply(ask(questions), asks)
         except Exception as exc:  # the form is still filled with everything else
             ai_error = str(exc)[:300]
         # A second, smaller call for what is still empty: written questions and required ones. A light model
@@ -317,7 +332,7 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
         if again and not ai_error:
             ids = {f["key"] for f in again}
             try:
-                apply(ai([{**q, "required": True} for q in questions if q["id"] in ids], candidate, saved), again)
+                apply(ask([{**q, "required": True} for q in questions if q["id"] in ids]), again)
             except Exception as exc:
                 ai_error = str(exc)[:300]
 

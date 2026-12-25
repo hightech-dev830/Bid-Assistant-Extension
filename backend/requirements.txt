@@ -10,3 +10,4 @@ pywin32>=306; sys_platform == "win32"
 anthropic
 openai
 httpx[socks]
+pillow>=10

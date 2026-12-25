@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 
 from .db import init_db
-from .routers import applications, core, job_links
+from .routers import applications, core, job_links, tracker
 
 app = FastAPI(title="Bid Assistant API")
 app.add_middleware(
@@ -18,6 +18,7 @@ app.add_middleware(
 app.include_router(core.router)
 app.include_router(applications.router)
 app.include_router(job_links.router)
+app.include_router(tracker.router)
 
 # The web dashboard (dashboard/), once built with `npm run build`, is served at /dashboard/.
 DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard" / "dist"
