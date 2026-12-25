@@ -94,11 +94,41 @@ def _profile_value(field: dict, info: dict) -> str:
     return ""
 
 
+_RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)")
+
+
+def _bounds(option: str) -> tuple[float, float] | None:
+    """The numbers an option covers: "8-13 years" (8, 13), "15+ years" (15, inf), "less than 2" (0, 2)."""
+    text = option.lower().replace(",", "")
+    m = _RANGE.search(text)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:\+|or more|and (?:above|over|up)|plus)", text) or \
+        re.search(r"(?:more than|over|at least|above)\s*(\d+(?:\.\d+)?)", text)
+    if m:
+        return float(m.group(1)), float("inf")
+    m = re.search(r"(?:less than|under|fewer than|below|up to)\s*(\d+(?:\.\d+)?)", text)
+    if m:
+        return 0.0, float(m.group(1))
+    return None
+
+
+def pick_range(number: float, options: list[str]) -> str | None:
+    """The option whose range holds `number`; when ranges overlap, the one that starts lower."""
+    fits = [(b[0], o) for o in options if (b := _bounds(o)) and b[0] <= number <= b[1]]
+    return min(fits)[1] if fits else None
+
+
 def choose_option(answer: str, options: list[str]) -> str | None:
     na = norm(answer)
     if not na:
         return None
     normed = [(o, norm(o)) for o in options]
+    for o, no in normed:  # the answer is one of the options
+        if no == na:
+            return o
+    if re.fullmatch(r"\d+(\.\d+)?", na.replace(" ", "")) and any(_bounds(o) for o in options):
+        return pick_range(float(na.replace(" ", "")), options)
     same = next((g for g in _GROUPS if na in g), {na})
     for o, no in normed:
         if no in same:
@@ -148,8 +178,14 @@ def _question_type(field: dict) -> str:
     kind, options = field.get("type", "text"), field.get("options") or []
     if kind == "checkbox-group":
         return "multiselect"
+    if kind == "checkbox":
+        return "checkbox"
+    if kind == "radio" and options:
+        return "radio"
     if options:
         return "select"
+    if field.get("inputType") == "date":
+        return "date"
     if kind == "textarea":
         return "textarea"
     return "number" if field.get("inputType") == "number" else "text"
@@ -161,10 +197,45 @@ def _unanswered(field: dict, answer_id: int | None) -> dict:
             "inputType": field.get("inputType") or "", "options": field.get("options") or [], "answer_id": answer_id}
 
 
-def match_fields(db: Session, profile: Profile, fields: list[dict], history: list[dict], ai=None) -> dict:
-    """`history` is the experience section of the application's generated resume.
-    `ai(questions) -> {key: answer}` answers questions about experience and skills from the resume and the job.
-    Its answers fill this form only: they belong to this job, so they are not saved to the answer bank."""
+def _state_name(value: str) -> str:
+    """A US state written as its full name: "DE" and a misspelled "Delware" both give "Delaware"."""
+    v = (value or "").strip()
+    if v.upper() in STATES:
+        return STATES[v.upper()]
+    best = max(STATES.values(), key=lambda name: SequenceMatcher(None, name.lower(), v.lower()).ratio())
+    return best if v and SequenceMatcher(None, best.lower(), v.lower()).ratio() >= 0.75 else v
+
+
+def _location(info: dict) -> str:
+    return ", ".join(x for x in (info.get("city"), _state_name(info.get("state") or ""), info.get("country")) if x)
+
+
+_LOCATION_ASK = re.compile(r"\blocation\b|\bcity\b|where (do|will) you (live|reside|plan to (live|reside|work))|where are you (based|located)|\breside\b")
+_COVER_LETTER = re.compile(r"cover ?letter")
+
+
+def _from_ai(raw, field: dict):
+    """An AI answer fitted to the control; None when it does not fit. False for a box to leave unchecked."""
+    kind, options = field.get("type", "text"), field.get("options") or []
+    if raw in (None, "", []):
+        return None
+    if kind == "checkbox":
+        return "true" if (raw is True or norm(str(raw)) in _YES) else False
+    if kind == "checkbox-group":
+        picked = [choose_option(str(v), options) for v in (raw if isinstance(raw, list) else [raw])]
+        return list(dict.fromkeys(p for p in picked if p)) or None
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    if options:
+        return choose_option(str(raw), options)
+    return _shape(str(raw).strip(), "text", field)
+
+
+def match_fields(db: Session, profile: Profile, fields: list[dict], history: list[dict], ai=None, cover_letter: str = "") -> dict:
+    """`history` is the experience section of the application's generated resume, `cover_letter` its cover letter.
+    Profile details and saved answers that clearly fit a question are filled at once. Everything else goes to
+    `ai(questions, candidate, saved) -> {key: answer}` in one call: it picks dropdown choices and writes answers
+    from the saved answers, the resume and the job. Its answers fill this form only: they are not saved."""
     info = dict(profile.info or {})
     if history:
         latest = next((j for j in history if is_current(j)), None)
@@ -174,19 +245,31 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
                                    (Answer.profile_id == profile.id) | (Answer.profile_id.is_(None))).all()
     bank.sort(key=lambda a: a.profile_id is None)  # the profile's own answers win ties
     files = sum(f.get("type") == "file" for f in fields)
-    values, missing = {}, []
+    values, missing, decided = {}, [], set()
     for field in fields:
         label = (field.get("label") or "").strip()
+        nl = norm(label)
         if field.get("type") == "file":
             kind = _file_kind(field, files)
             if kind:
                 values[field["key"]] = {"file": kind, "label": label}
+            continue
+        # The cover letter asked for as text instead of a file.
+        if field.get("type") == "textarea" and _COVER_LETTER.search(nl) and cover_letter.strip():
+            values[field["key"]] = {"value": cover_letter.strip(), "label": label}
+            continue
+        # A location search box lists places only after typing: type the city, then take the closest suggestion.
+        if field.get("type") == "combobox" and field.get("search") and _LOCATION_ASK.search(nl) and info.get("city"):
+            values[field["key"]] = {"value": _location(info), "search": info["city"], "label": label}
             continue
         value = _profile_value(field, info)
         value = _shape(value, "text", field) if value else None
         best = max(bank, key=lambda a: _score(label, a), default=None) if label else None
         known = best is not None and _score(label, best) >= MATCH_THRESHOLD
         if not value and known and best.answer.strip():
+            if field.get("type") == "checkbox" and norm(best.answer) in _NO:
+                decided.add(field["key"])  # saved as "leave it unchecked"
+                continue
             value = _shape(best.answer, best.field_type, field)
             if value:
                 best.hits += 1
@@ -195,27 +278,52 @@ def match_fields(db: Session, profile: Profile, fields: list[dict], history: lis
         elif label:
             missing.append((field, best if known else None))
 
-    # Experience and technical questions: answered by the AI from the resume and the job description. The standard
-    # questions (work authorization, salary, surveys...), personal details and consent boxes stay with the person.
+    # One AI call for the rest: dropdowns whose choices do not match a saved answer word for word, questions
+    # asked in other words, consents, and written answers about experience.
     ai_keys, ai_error = [], ""
-    asks = [f for f, best in missing
-            if f.get("type") != "checkbox" and not _profile_field(f) and not (best and best.question in PATTERNS)]
+    asks = [f for f, _ in missing]
     if ai and asks:
+        saved, seen = [], set()
+        for a in bank:
+            if a.answer.strip() and norm(a.question) not in seen:
+                seen.add(norm(a.question))
+                saved.append({"question": a.question, "answer": a.answer.strip()[:400]})
+        candidate = {"name": f"{info.get('first_name', '')} {info.get('last_name', '')}".strip(), "location": _location(info),
+                     "years_of_experience": info.get("years"), "current_title": info.get("current_title"),
+                     "current_company": info.get("current_company"), "today": date.today().isoformat()}
+        questions = [{"id": f["key"], "question": f["label"].strip(), "type": _question_type(f),
+                      **({"options": (f.get("options") or [])[:120]} if f.get("options") else {}),
+                      **({"required": True} if f.get("required") else {})} for f in asks]
+        def apply(answers: dict, fields: list[dict]):
+            for f in fields:
+                value = _from_ai(answers.get(f["key"]), f)
+                if value is False:
+                    decided.add(f["key"])
+                elif value:
+                    entry = {"value": value, "label": f["label"].strip(), "ai": True}
+                    if f.get("type") == "combobox" and f.get("search"):
+                        entry["search"] = value if isinstance(value, str) else value[0]
+                    values[f["key"]] = entry
+                    ai_keys.append(f["key"])
+
         try:
-            answers = ai([{"id": f["key"], "question": f["label"].strip(), "type": _question_type(f),
-                           "options": (f.get("options") or [])[:80]} for f in asks])
+            apply(ai(questions, candidate, saved), asks)
         except Exception as exc:  # the form is still filled with everything else
-            answers, ai_error = {}, str(exc)[:300]
-        for f in asks:
-            raw = answers.get(f["key"])
-            value = _shape(raw if isinstance(raw, list) else str(raw).strip(), "text", f) if raw not in (None, "", []) else None
-            if value:
-                values[f["key"]] = {"value": value, "label": f["label"].strip(), "ai": True}
-                ai_keys.append(f["key"])
+            ai_error = str(exc)[:300]
+        # A second, smaller call for what is still empty: written questions and required ones. A light model
+        # sometimes leaves an open question ("Why are you excited about this role?") as null in a long form.
+        again = [f for f in asks if f["key"] not in values and f["key"] not in decided
+                 and (f.get("type") in ("text", "textarea") or f.get("required"))]
+        if again and not ai_error:
+            ids = {f["key"] for f in again}
+            try:
+                apply(ai([{**q, "required": True} for q in questions if q["id"] in ids], candidate, saved), again)
+            except Exception as exc:
+                ai_error = str(exc)[:300]
 
     unanswered, created = [], {}
     for field, best in missing:
-        if field["key"] in values:
+        if field["key"] in values or field["key"] in decided:
             continue
         label = field["label"].strip()
         if best is None:

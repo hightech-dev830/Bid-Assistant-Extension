@@ -1,9 +1,12 @@
 """Jobs, applications, the generation pipeline, autofill matching."""
 import base64
 import hashlib
+import re
 import subprocess
 import sys
+from difflib import SequenceMatcher
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import or_
@@ -16,6 +19,7 @@ from ..services import docgen, llm, pipeline
 from ..services.job_links import sync_extension
 from ..services.autofill import match_fields
 from ..services.resume_utils import clean, extract_json, problems
+from ..services.text import norm
 from .core import own_profile
 
 router = APIRouter(prefix="/api")
@@ -108,6 +112,64 @@ def list_applications(q: str = "", status: str = "", profile_id: int = 0, page: 
     rows = query.order_by(Application.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
     return {"total": total, "page": page, "page_size": page_size, "statuses": STATUSES,
             "items": [app_out(a) for a in rows]}
+
+
+_APPLY_TAIL = re.compile(r"/(apply|application|applications|job-application|apply-now|applynow|submit)(/.*)?$|/(thanks|confirmation)$")
+
+
+def job_key(url: str) -> str:
+    """One key for every page of the same job posting: the job page, its application form (/apply, /application),
+    a company site that embeds the Greenhouse form (?gh_jid=), and the embedded form itself (token=)."""
+    parts = urlsplit((url or "").strip())
+    host = parts.netloc.lower().removeprefix("www.")
+    query = parse_qs(parts.query)
+    for name in ("gh_jid", "token"):
+        if name == "token" and "greenhouse" not in host:
+            continue
+        if query.get(name) and query[name][0].isdigit():
+            return "greenhouse:" + query[name][0]
+    path = _APPLY_TAIL.sub("", parts.path.rstrip("/").lower())
+    m = re.search(r"greenhouse\.io$", host) and re.search(r"/jobs/(\d+)", path)
+    if m:
+        return "greenhouse:" + m.group(1)
+    if host in ("jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"):
+        path = "/".join(path.split("/")[:3])  # /company/<posting id>
+    return host + path
+
+
+def _same_company(a: str, b: str) -> bool:
+    na, nb = norm(a), norm(b)
+    return bool(na and nb) and (na == nb or (min(len(na), len(nb)) >= 4 and (na in nb or nb in na)))
+
+
+@router.post("/applications/find")
+def find_application(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The application (with a generated resume) that belongs to the job on the page the person is on, for one profile.
+    `hint` is the application this browser tab generated, used when the page agrees with it. Matching: the same job
+    posting (see job_key), else the same company and a similar role title. Several bids run at once, so nothing
+    is guessed: with no clear match the recent applications come back as `choices`."""
+    profile_id = int(body.get("profile_id") or 0)
+    url, company, title = body.get("url") or "", (body.get("company") or "").strip(), (body.get("title") or "").strip()
+    rows = db.query(Application).join(Job).filter(
+        Application.user_id == user.id, Application.profile_id == profile_id,
+        Application.resume_name.isnot(None), Application.resume_name != "").order_by(Application.id.desc()).limit(300).all()
+    hint = next((a for a in rows if a.id == int(body.get("hint") or 0)), None)
+    found, how = None, ""
+    if hint and (not company or _same_company(company, hint.job.company)):
+        found, how = hint, "tab"
+    if not found:
+        key = job_key(url)
+        found = next((a for a in rows if job_key(a.job.url) == key), None)
+        how = "link" if found else ""
+    if not found and company:
+        same = [a for a in rows if _same_company(company, a.job.company)]
+        titled = [a for a in same if title and SequenceMatcher(None, norm(title), norm(a.job.title)).ratio() >= 0.75]
+        if titled:
+            found, how = titled[0], "company and title"
+        elif len(same) == 1 and not title:
+            found, how = same[0], "company"
+    return {"application": app_out(found) if found else None, "how": how,
+            "choices": [] if found else [app_out(a) for a in rows[:15]]}
 
 
 @router.get("/applications/{app_id}")
@@ -244,11 +306,12 @@ def get_file(app_id: int, kind: str, user: User = Depends(current_user), db: Ses
 @router.post("/applications/{app_id}/autofill-match")
 def autofill_match(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     a = own_app(db, user, app_id)
-    ai = None
-    if a.resume_json:  # experience and technical questions are answered from this job's resume and description
-        settings, job = get_settings(db, user.id), pipeline.job_text(a.job)
-        ai = lambda questions: llm.answer_questions(a.resume_json, job, questions, settings)  # noqa: E731
-    result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [], ai=ai)
+    # Questions the saved answers do not settle go to the autofill model with this job's resume and description.
+    settings, job = get_settings(db, user.id), pipeline.job_text(a.job)
+    ai = lambda questions, candidate, saved: llm.answer_form(  # noqa: E731
+        candidate, saved, a.resume_json or {}, job, questions, settings)
+    result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [],
+                          ai=ai, cover_letter=a.cover_letter or "")
     available = set((a.files or {}).keys())
     result["values"] = {k: v for k, v in result["values"].items() if "file" not in v or v["file"] in available}
     return result

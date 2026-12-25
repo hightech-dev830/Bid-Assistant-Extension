@@ -27,6 +27,10 @@ DEFAULT_SETTINGS = {
     "openai_model": "",
     "deepseek_api_key": "",
     "deepseek_model": "deepseek-chat",
+    # Autofill answers: a light, fast model picks dropdown choices and writes the answers the saved ones do not cover.
+    # "" provider = step 2's provider; "" model = that provider's light model (llm.LIGHT_MODELS).
+    "autofill_provider": "",
+    "autofill_model": "",
     # Proxy for the API calls and the Claude Code session (not for the DeepSeek web chat, which runs in the browser).
     "proxy_enabled": False,
     "proxy_url": "",                   # http://host:port or socks5://host:port
