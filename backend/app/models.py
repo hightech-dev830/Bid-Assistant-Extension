@@ -148,6 +148,26 @@ class JobLinkBid(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
 
+class JobLinkMark(Base):
+    """What a profile did with a fetched job on the web dashboard: opened its link, marked it applied.
+    profile_id NULL: opened with no profile chosen. The extension's applications are read from
+    applications, not copied here. A row stays when its job is removed, so the company is still known
+    as applied to."""
+    __tablename__ = "job_link_marks"
+    __table_args__ = (UniqueConstraint("user_id", "profile_id", "source", "job_id", name="uq_job_link_marks"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    profile_id: Mapped[int | None] = mapped_column(ForeignKey("profiles.id", ondelete="CASCADE"), nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(40))   # fetched_jobs.source
+    job_id: Mapped[str] = mapped_column(String(200))  # fetched_jobs.job_id
+    company: Mapped[str] = mapped_column(String(300), default="")
+    company_key: Mapped[str] = mapped_column(String(200), default="", index=True)
+    title: Mapped[str] = mapped_column(String(500), default="")
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class RemovedJobLink(Base):
     """A fetched job removed on the web dashboard. Its fetched_jobs row is deleted, and the fetcher
     skips the job from then on, so it does not come back on the next run."""

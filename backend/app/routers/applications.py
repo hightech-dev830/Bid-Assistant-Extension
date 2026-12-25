@@ -1,6 +1,8 @@
 """Jobs, applications, the generation pipeline, autofill matching."""
 import base64
 import hashlib
+import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -206,6 +208,27 @@ def control(app_id: int, body: dict = Body(...), user: User = Depends(current_us
     if body.get("action") not in ("pause", "resume", "stop"):
         raise HTTPException(400, "Unknown action")
     return {"ok": pipeline.control(app_id, body["action"])}
+
+
+@router.post("/applications/{app_id}/open-folder")
+def open_folder(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Show the application's resume pack folder in the file manager of the computer the backend runs on,
+    with the resume selected."""
+    a = own_app(db, user, app_id)
+    folder = Path(a.output_dir or "")
+    if not a.output_dir or not folder.is_dir():
+        raise HTTPException(404, "The resume pack folder was not found. It may have been moved or deleted.")
+    files = a.files or {}
+    pick = next((Path(files[k]) for k in ("resume_pdf", "resume_docx") if k in files and Path(files[k]).is_file()), None)
+    try:
+        if sys.platform == "win32":
+            # One command string: explorer needs the quotes after "/select," (Windows paths cannot contain quotes).
+            subprocess.Popen(f'explorer /select,"{pick}"' if pick else f'explorer "{folder}"')
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+    except OSError as e:
+        raise HTTPException(500, f"The folder could not be opened: {e}")
+    return {"path": str(folder)}
 
 
 @router.get("/applications/{app_id}/files/{kind}")

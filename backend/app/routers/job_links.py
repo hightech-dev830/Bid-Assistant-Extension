@@ -7,10 +7,11 @@ from sqlalchemy import String, and_, cast, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Application, JobLinkBid, User, now
+from ..models import Application, JobLinkBid, Profile, User, now
 from ..security import current_user
-from ..services.job_links import (BID_STATUSES, RUN_COUNTS, SOURCES, events_table, fetcher_tables_exist,
-                                  jobs_table, remove_jobs, runs_table, set_bid, source_label, sync_extension)
+from ..services.job_links import (BID_STATUSES, RUN_COUNTS, SOURCES, Activity, events_table, fetcher_tables_exist,
+                                  in_refs, jobs_table, mark_job, not_in_refs, profile_activity, remove_jobs, runs_table,
+                                  set_bid, source_label, sync_extension)
 
 router = APIRouter(prefix="/api/job-links")
 J = jobs_table.c
@@ -19,6 +20,10 @@ WORK_MODES = ["remote", "hybrid", "onsite", "unspecified"]
 JOB_TYPES = ["full_time", "part_time", "contract", "internship", "temporary"]
 # open | closed: left the company's job site | expired: dropped out of a job board's feed
 JOB_STATUSES = ["open", "closed", "expired"]
+# What the chosen profile (or any profile) did with the job link.
+ACTIVITIES = ["not_opened", "opened", "opened_not_applied", "applied", "not_applied"]
+# Bid statuses that mean the job was applied for: set with a profile chosen, they mark it applied for that profile.
+APPLIED_BIDS = {"applied", "interview", "offer"}
 SORTS = {
     "newest": [J.first_seen_at.desc(), J.id.desc()],
     "published": [J.first_published.desc().nulls_last(), J.id.desc()],
@@ -46,8 +51,8 @@ def _from(user_id: int):
     return jobs_table.outerjoin(JobLinkBid.__table__, and_(B.source == J.source, B.job_id == J.job_id, B.user_id == user_id))
 
 
-def _job_out(r) -> dict:
-    return {
+def _job_out(r, act: Activity | None = None) -> dict:
+    out = {
         "id": r.id, "source": r.source, "source_label": source_label(r.source), "board": r.board, "job_id": r.job_id,
         "company": r.company or r.board, "company_key": r.company_key, "title": r.title,
         "url": r.url or r.source_url, "source_url": r.source_url, "location": r.location,
@@ -59,6 +64,31 @@ def _job_out(r) -> dict:
         "bid": {"status": r.bid_status or "new", "source": r.bid_source, "notes": r.bid_notes or "",
                 "application_id": r.bid_application_id, "changed_at": _iso(r.bid_changed_at)},
     }
+    if act is not None:
+        out["profiles"] = act.of_job((r.source, r.job_id), r.company_key)
+    return out
+
+
+def _profile_id(db: Session, user: User, value) -> int | None:
+    """A profile of the user, or None when value is empty."""
+    if value in (None, "", 0, "0"):
+        return None
+    try:
+        profile = db.get(Profile, int(value))
+    except (TypeError, ValueError):
+        profile = None
+    if not profile or profile.user_id != user.id:
+        raise HTTPException(400, "Unknown profile")
+    return profile.id
+
+
+def _mark_applied(db: Session, user: User, profile_id: int, row, applied: bool = True) -> None:
+    mark = mark_job(db, user.id, profile_id, row)
+    if applied and not mark.applied_at:
+        mark.applied_at = now()
+        mark.opened_at = mark.opened_at or mark.applied_at
+    elif not applied:
+        mark.applied_at = None
 
 
 def _empty_list(page: int, page_size: int) -> dict:
@@ -68,14 +98,18 @@ def _empty_list(page: int, page_size: int) -> dict:
 @router.get("")
 def list_job_links(q: str = "", bid_status: str = "", status: str = "", work_mode: str = "", job_type: str = "",
                    source: str = "", company: str = "", keyword: str = "", salary: bool = False, days: int = 0,
+                   profile_id: int = 0, activity: str = "", hide_applied: bool = False,
                    sort: str = "newest", page: int = 1, page_size: int = 25,
                    user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Comma-separated values are OR-ed within a filter; filters are AND-ed. company is a company_key
-    (the same company on every source)."""
+    (the same company on every source). activity (one of ACTIVITIES) and hide_applied (leave out the
+    companies already applied to) are about profile_id, or any profile when it is 0."""
     page, page_size = max(1, page), min(max(1, page_size), 200)
     if not fetcher_tables_exist(db):
         return _empty_list(page, page_size)
     sync_extension(db, user.id)
+    act = profile_activity(db, user.id)
+    pid = profile_id or None
     query = select(*LIST_COLUMNS).select_from(_from(user.id))
     if q.strip():
         like = f"%{q.strip()}%"
@@ -100,9 +134,18 @@ def list_job_links(q: str = "", bid_status: str = "", status: str = "", work_mod
         query = query.where(J.salary_max.is_not(None))
     if days > 0:
         query = query.where(J.first_seen_at >= now() - timedelta(days=days))
+    if activity in ACTIVITIES:
+        opened, applied = act.opened_refs(pid), act.applied_refs(pid)
+        query = query.where({"not_opened": not_in_refs(opened | applied), "opened": in_refs(opened | applied),
+                             "opened_not_applied": in_refs(opened - applied), "applied": in_refs(applied),
+                             "not_applied": not_in_refs(applied)}[activity])
+    if hide_applied:
+        query = query.where(not_in_refs(act.applied_refs(pid)))
+        if keys := act.applied_companies(pid):
+            query = query.where(or_(J.company_key.is_(None), J.company_key.not_in(sorted(keys))))
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.execute(query.order_by(*SORTS.get(sort, SORTS["newest"])).offset((page - 1) * page_size).limit(page_size)).all()
-    return {"total": total, "page": page, "page_size": page_size, "items": [_job_out(r) for r in rows], "fetcher_ready": True}
+    return {"total": total, "page": page, "page_size": page_size, "items": [_job_out(r, act) for r in rows], "fetcher_ready": True}
 
 
 def _sources_out(db: Session, where=()) -> list[dict]:
@@ -117,7 +160,10 @@ def _sources_out(db: Session, where=()) -> list[dict]:
 def meta(user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Values for the filters: sources, companies, keywords, statuses."""
     out = {"bid_statuses": BID_STATUSES, "work_modes": WORK_MODES, "job_types": JOB_TYPES, "job_statuses": JOB_STATUSES,
-           "sources": [], "companies": [], "keywords": []}
+           "activities": ACTIVITIES, "sources": [], "companies": [], "keywords": [], "profiles": []}
+    act = profile_activity(db, user.id)
+    out["profiles"] = [{"id": i, "name": n, "applied_companies": len(act.applied_companies(i))}
+                       for i, n in sorted(act.names.items(), key=lambda p: p[1].lower())]
     if not fetcher_tables_exist(db):
         return out
     out["sources"] = _sources_out(db)
@@ -196,7 +242,7 @@ def _job_row(db: Session, user_id: int, job_id: int):
 @router.get("/{job_id}")
 def get_job_link(job_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     r = _job_row(db, user.id, job_id)
-    out = _job_out(r)
+    out = _job_out(r, profile_activity(db, user.id))
     out.update(description=r.description or "", salary_text=r.salary_text or "", office=r.office or "")
     events = db.execute(select(events_table).where(events_table.c.job_id == job_id).order_by(events_table.c.id.desc())).mappings().all()
     out["events"] = [{"event": e["event"], "detail": e["detail"] or {}, "created_at": _iso(e["created_at"])} for e in events]
@@ -213,26 +259,61 @@ def _check_status(status) -> str | None:
     return status
 
 
+def _job_now(db: Session, user: User, job_id: int) -> dict:
+    return _job_out(_job_row(db, user.id, job_id), profile_activity(db, user.id))
+
+
 @router.put("/{job_id}/bid")
 def update_bid(job_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Body: {"status": one of BID_STATUSES, "notes": "..."}; either may be left out."""
+    """Body: {"status": one of BID_STATUSES, "notes": "...", "profile_id": the profile chosen}; any may be left out.
+    An applied status set with a profile marks the job applied for that profile."""
     r = _job_row(db, user.id, job_id)
-    notes = body.get("notes")
-    set_bid(db, user.id, r.source, r.job_id, r.board, _check_status(body.get("status")), None if notes is None else str(notes))
+    notes, status, pid = body.get("notes"), _check_status(body.get("status")), _profile_id(db, user, body.get("profile_id"))
+    set_bid(db, user.id, r.source, r.job_id, r.board, status, None if notes is None else str(notes))
+    if pid and status in APPLIED_BIDS:
+        _mark_applied(db, user, pid, r)
     db.commit()
-    return _job_out(_job_row(db, user.id, job_id))
+    return _job_now(db, user, job_id)
+
+
+@router.post("/{job_id}/opened")
+def job_opened(job_id: int, body: dict = Body(default={}), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The job link was opened from the dashboard. Body: {"profile_id": the profile chosen, or null}."""
+    r = _job_row(db, user.id, job_id)
+    mark_job(db, user.id, _profile_id(db, user, (body or {}).get("profile_id")), r).opened_at = now()
+    db.commit()
+    return _job_now(db, user, job_id)
+
+
+@router.put("/{job_id}/applied")
+def job_applied(job_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Body: {"profile_id": ..., "applied": true | false}. Applied also sets a bid status of "new" or
+    "bidding" to "applied"; not applied only clears the profile's mark."""
+    r = _job_row(db, user.id, job_id)
+    pid = _profile_id(db, user, body.get("profile_id"))
+    if not pid:
+        raise HTTPException(400, "Choose a profile")
+    applied = bool(body.get("applied", True))
+    _mark_applied(db, user, pid, r, applied)
+    if applied and (r.bid_status or "new") in ("new", "bidding"):
+        set_bid(db, user.id, r.source, r.job_id, r.board, "applied")
+    db.commit()
+    return _job_now(db, user, job_id)
 
 
 @router.post("/bulk-bid")
 def bulk_bid(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Body: {"ids": [job ids], "status": "..."}."""
+    """Body: {"ids": [job ids], "status": "...", "profile_id": the profile chosen (optional)}."""
     status = _check_status(body.get("status"))
     ids = [int(i) for i in body.get("ids") or []][:1000]
     if not status or not ids or not fetcher_tables_exist(db):
         raise HTTPException(400, "Choose jobs and a status")
-    rows = db.execute(select(J.source, J.job_id, J.board).where(J.id.in_(ids))).all()
-    for source, job_ref, board in rows:
-        set_bid(db, user.id, source, job_ref, board, status)
+    pid = _profile_id(db, user, body.get("profile_id"))
+    rows = db.execute(select(J.source, J.job_id, J.board, J.company, J.company_key, J.title).where(J.id.in_(ids))).all()
+    for row in rows:
+        set_bid(db, user.id, row.source, row.job_id, row.board, status)
+        if pid and status in APPLIED_BIDS:
+            _mark_applied(db, user, pid, row)
     db.commit()
     return {"updated": len(rows)}
 
