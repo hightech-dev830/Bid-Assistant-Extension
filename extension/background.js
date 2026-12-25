@@ -123,6 +123,79 @@ async function stitchShots({ parts, box, viewWidth, out }, sender) {
   return toBase64(await blob.arrayBuffer());
 }
 
+// Real input for autofill: custom dropdowns and buttons (React Select on Greenhouse, Ashby's Yes/No...) ignore
+// clicks and typing made by a script, so content/autofill.js asks for them here and they go through the debugger,
+// like a person's. Coordinates come from the frame; a form inside an iframe is offset by where the iframe sits.
+// The debugger is let go after a quiet spell (Chrome shows its "debugging this browser" bar meanwhile).
+const idle = new Map(); // tabId -> detach timer
+function keepAttached(tabId) {
+  clearTimeout(idle.get(tabId));
+  idle.set(tabId, setTimeout(() => { idle.delete(tabId); if (debugged.delete(tabId)) chrome.debugger.detach({ tabId }).catch(() => {}); }, 20000));
+}
+async function realAttach(sender) {
+  const tabId = sender.tab.id;
+  if (!debugged.has(tabId)) {
+    try { await chrome.debugger.attach({ tabId }, '1.3'); } catch (e) { return false; } // e.g. DevTools holds the tab
+    debugged.add(tabId);
+    await wait(500); // the debugging bar can resize the page: let it settle before the page measures again
+  }
+  keepAttached(tabId);
+  return true;
+}
+async function frameOffset(sender) {
+  if (!sender.frameId) return { x: 0, y: 0 };
+  const [res] = await inFrames(sender.tab.id, [0], (url) => {
+    const key = (s) => { try { const u = new URL(s, location.href); return u.origin + u.pathname; } catch (e) { return ''; } };
+    const frames = [...document.querySelectorAll('iframe, frame')];
+    const shown = frames.filter((f) => { const r = f.getBoundingClientRect(); return r.width > 150 && r.height > 150; });
+    const origin = (s) => { try { return new URL(s, location.href).origin; } catch (e) { return ''; } };
+    const f = frames.find((x) => x.src && key(x.src) === key(url)) || shown.find((x) => x.src && origin(x.src) === origin(url)) || (shown.length === 1 ? shown[0] : null);
+    if (!f) return null;
+    const r = f.getBoundingClientRect();
+    return { x: r.left + f.clientLeft, y: r.top + f.clientTop };
+  }, [sender.url]);
+  return res ? res.result : null;
+}
+async function realClick({ x, y }, sender) {
+  const tabId = sender.tab.id;
+  if (!(await realAttach(sender))) return false;
+  const off = await frameOffset(sender);
+  if (!off) return false;
+  const at = { x: x + off.x, y: y + off.y, button: 'left', clickCount: 1 };
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
+    return true;
+  } catch (e) { return false; }
+}
+const KEYS = { Escape: 27, Enter: 13, ArrowDown: 40, ArrowUp: 38, Tab: 9, Backspace: 8 };
+async function realKey({ key }, sender) {
+  const tabId = sender.tab.id;
+  if (!(await realAttach(sender))) return false;
+  try {
+    for (const type of ['keyDown', 'keyUp']) {
+      await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: KEYS[key] || 0 });
+    }
+    return true;
+  } catch (e) { return false; }
+}
+async function realType({ text }, sender) {
+  const tabId = sender.tab.id;
+  if (!(await realAttach(sender))) return false;
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.insertText', { text: String(text) });
+    return true;
+  } catch (e) { return false; }
+}
+async function realDetach(sender) {
+  const tabId = sender.tab.id;
+  clearTimeout(idle.get(tabId));
+  idle.delete(tabId);
+  if (debugged.delete(tabId)) await chrome.debugger.detach({ tabId }).catch(() => {});
+  return true;
+}
+
 // Give the DeepSeek tab a task. The open DeepSeek tab is used as it is, never reloaded or navigated here:
 // content/deepseek.js moves to the right chat inside the page. A tab is only opened when there is none.
 async function startDeepseek({ task, front }, sender) {
@@ -150,11 +223,20 @@ const handlers = {
   'capture.begin': (m, sender) => beginShots(sender),
   'capture.shot': (m, sender) => captureShot(sender),
   'capture.end': (m, sender) => endShots(sender),
+  // The application each tab generated a resume for, so its application form (often another page) gets that resume.
+  'tabApp.set': async (m, sender) => { await chrome.storage.session.set({ ['tab' + sender.tab.id]: { id: Number(m.id), profileId: Number(m.profileId) } }); return true; },
+  'tabApp.get': async (m, sender) => (await chrome.storage.session.get('tab' + sender.tab.id))['tab' + sender.tab.id] || null,
+  'real.attach': (m, sender) => realAttach(sender),
+  'real.click': realClick,
+  'real.key': realKey,
+  'real.type': realType,
+  'real.detach': (m, sender) => realDetach(sender),
   'capture.stitch': stitchShots,
   // Options of a dropdown that lists them only once it is opened.
   'frames.options': async (m, sender) => {
     const [res] = await inFrames(sender.tab.id, [m.frameId], (idx) => globalThis.__bidAssist.options(idx), [m.idx]);
-    return (res && Array.isArray(res.result)) ? res.result : [];
+    const r = res && res.result;
+    return Array.isArray(r) ? { options: r } : (r && Array.isArray(r.options) ? r : { options: [] });
   },
   api: (m) => api(m.method, m.path, m.body),
   openDashboard: (m) => openDashboard(m.hash),
@@ -163,6 +245,35 @@ const handlers = {
     url: chrome.runtime.getURL(`dashboard/preview.html?app=${Number(m.id)}${m.kind ? `&kind=${m.kind}` : ''}`),
     ...(sender.tab ? { index: sender.tab.index + 1, openerTabId: sender.tab.id } : {}),
   }).then(() => true),
+  // A better copy of the job than the page itself shows: the Greenhouse API for ?gh_jid= postings on
+  // company career sites, else the job read from an embedded frame (Greenhouse, Lever, iCIMS...).
+  'job.embedded': async (m, sender) => {
+    const gh = m.greenhouse;
+    if (gh && /^\d{1,15}$/.test(String(gh.id))) {
+      for (const board of (gh.boards || []).slice(0, 6)) {
+        if (!/^[a-z0-9_-]{1,80}$/i.test(board)) continue;
+        try {
+          const r = await fetch(`https://boards-api.greenhouse.io/v1/boards/${board}/jobs/${gh.id}`, { signal: AbortSignal.timeout(10000) });
+          if (!r.ok) continue;
+          const d = await r.json();
+          if (d && d.title && d.content) {
+            return { title: d.title, company: d.company_name || '', location: (d.location && d.location.name) || '', description: d.content, source: 'Greenhouse', strong: true };
+          }
+        } catch (e) { /* try the next board name */ }
+      }
+    }
+    if (!m.frames || !sender.tab) return null;
+    await chrome.scripting.executeScript({ target: { tabId: sender.tab.id, allFrames: true }, files: ['content/extract.js'] }).catch(() => {});
+    const found = await inFrames(sender.tab.id, null, () => {
+      if (window === window.top || !globalThis.__bidExtract) return null;
+      const j = globalThis.__bidExtract.extractJob();
+      if (j.description.length < 400) return null;
+      return { title: j.title, company: j.company, location: j.location, salary: j.salary, description: j.description, source: j.source, strong: !j.hint.weak };
+    });
+    const jobs = found.map((f) => f.result).filter(Boolean)
+      .sort((a, b) => (b.strong - a.strong) || (b.description.length - a.description.length));
+    return jobs[0] || null;
+  },
   // Scan every frame of the sender's tab (application forms often sit in iframes).
   'frames.scan': (m, sender) => inFrames(sender.tab.id, null, () => (globalThis.__bidAssist ? globalThis.__bidAssist.scan() : null)),
   // One field per call, so the page can pause or stop between fields.
@@ -183,3 +294,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 chrome.action.onClicked.addListener(() => openDashboard());
+chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove('tab' + tabId));

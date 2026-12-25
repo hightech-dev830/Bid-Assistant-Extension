@@ -221,8 +221,26 @@
     renderSteps();
   }
 
+  // The page's own job right away, then a better copy if one is found (Greenhouse API, embedded frame).
+  let jobReady = Promise.resolve(), jobSeq = 0;
   function showJob() {
+    const seq = ++jobSeq;
     job = globalThis.__bidExtract.extractJob();
+    const hint = job.hint || {};
+    delete job.hint;
+    drawJob();
+    const short = job.description.length < 200;
+    if (!hint.greenhouse && !hint.weak && !short) { jobReady = Promise.resolve(); return; }
+    $('jMeta').appendChild(Object.assign(document.createElement('span'), { textContent: 'Looking for the full posting…', className: 'flag' }));
+    jobReady = send({ type: 'job.embedded', greenhouse: hint.greenhouse, frames: hint.weak || short })
+      .then((found) => {
+        if (seq !== jobSeq) return;
+        if (found && found.description && found.description.length >= 200 && (found.strong || short)) job = globalThis.__bidExtract.mergeJob(job, found);
+      })
+      .catch(() => {})
+      .finally(() => { if (seq === jobSeq) drawJob(); });
+  }
+  function drawJob() {
     $('jTitle').textContent = job.title || 'No job title found';
     $('companyRow').hidden = !!job.company;
     $('jMeta').textContent = '';
@@ -242,19 +260,23 @@
     if (p && !ready) note('warn', 'This profile is not ready to generate resumes:', p.problems);
     showPreview();
   }
-  // The selected profile's applications to the job on this page, newest first.
-  async function jobApps() {
+  // The application (with a generated resume) for the job on this page and the selected profile. Several bids run
+  // at once, so it is matched to this page, never just "the latest": the one this tab generated (while the page
+  // agrees), the same job posting (its application form often has another link), or the same company and role.
+  // No clear match: { application: null, choices: recent applications }.
+  async function findApp() {
     const profileId = Number($('profile').value);
-    if (!profileId || !job.url) return [];
-    const found = await api('GET', `/api/applications?profile_id=${profileId}&page_size=20&q=${encodeURIComponent(job.url)}`);
-    return found.items.filter((a) => a.job.url === job.url);
+    if (!profileId || !job) return { application: null, choices: [] };
+    const mine = await send({ type: 'tabApp.get' });
+    return api('POST', '/api/applications/find', { profile_id: profileId, url: job.url, title: job.title,
+      company: job.company || $('company').value.trim(), hint: mine && mine.profileId === profileId ? mine.id : 0 });
   }
   // Preview opens the resume generated for the job on this page (selected profile) as a PDF in a new tab.
   let pageApp = null, previewSeq = 0;
   async function showPreview() {
     const seq = ++previewSeq;
     let app = null;
-    try { app = (await jobApps()).find((a) => a.resume_name) || null; } catch (e) { /* no backend: no preview */ }
+    try { app = (await findApp()).application; } catch (e) { /* no backend: no preview */ }
     if (seq !== previewSeq) return; // a newer check (profile switched) won
     pageApp = app;
     $('pack').hidden = !app;
@@ -433,8 +455,7 @@
   }
   // Capture job page: a new picture of this page for this profile's latest application to this job.
   async function captureNow() {
-    const apps = await jobApps();
-    const app = apps.find((x) => x.resume_name) || apps[0]; // the one with a resume, not a later failed run
+    const app = (await findApp()).application;
     if (!app) throw new Error('This profile has no application for this job yet. Generate a resume first: the picture is saved with its files.');
     const r = await saveShot(app.id, await captureJob());
     note('ok', 'Job page picture saved to ' + r.path);
@@ -442,6 +463,7 @@
 
   async function generate(mode) {
     const profileId = Number($('profile').value);
+    await jobReady;
     if (job.description.length < 200) throw new Error('No job description found. Select the description text on the page, then try again.');
     if (!job.company) job.company = $('company').value.trim();
     if (!job.company) throw new Error('Enter the company name above, then try again.');
@@ -464,7 +486,7 @@
     else if (later) captureWhenBack(id);
     if (apiDraft()) {
       // One backend run: first draft, final resume, files. A failed draft can still be pasted by hand.
-      try { return await finish(id, profileId, true); } catch (e) {
+      try { return await finish(id, profileId, true); } catch (e) { // finish gives the application id
         if (e instanceof Stopped) throw e;
         const a = await api('GET', `/api/applications/${id}`).catch(() => null);
         if (a && a.stage === 'drafting') { pending = { id, profileId, auto: mode === 'auto' }; e.message += ' You can run step 1 by hand and paste the JSON below.'; }
@@ -476,7 +498,7 @@
       else pending = { id, profileId, auto: mode === 'auto' };
       throw e;
     }
-    await finish(id, profileId);
+    return finish(id, profileId);
   }
 
   // First draft in the DeepSeek web chat: edit the same message for each job, new chat after the edit limit.
@@ -545,54 +567,92 @@
       if (a.status === 'stopped') throw new Stopped();
       if (a.status === 'error') throw new Error(a.error || 'Generation failed.');
       step('docs', '', 'done');
-      await chrome.storage.local.set({ lastApp: { id, profileId, title: a.job.title, company: a.job.company } });
+      await send({ type: 'tabApp.set', id, profileId }); // this tab's job: its form may be on another page
       note('ok', 'Resume pack saved to ' + a.output_dir);
       if (a.error) note('warn', a.error);
       if (a.review_notes.length) note('warn', 'Check before sending:', a.review_notes.slice(0, 8));
-      showPreview();
-      return;
+      await showPreview();
+      return id;
     }
   }
 
-  async function autofill() {
-    const { lastApp } = await chrome.storage.local.get('lastApp');
-    if (!lastApp) throw new Error('Generate a resume first. Autofill attaches the latest one.');
-    if (lastApp.profileId !== Number($('profile').value)) throw new Error('The latest resume belongs to a different profile. Switch profile or generate a new one.');
-    step('form', `Using the resume for ${lastApp.company}`);
-    const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
-    const fields = frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
-    if (!fields.length) throw new Error('No form fields found on this page.');
-    const todo = fields.filter((f) => !f.filled);
-    // Dropdowns that list their choices only once opened: read them, so answers match a real choice.
-    const closed = todo.filter((f) => f.type === 'combobox' && !(f.options || []).length).slice(0, 40);
-    for (const [i, f] of closed.entries()) {
-      await checkpoint();
-      step('form', `Reading dropdown ${i + 1} of ${closed.length}`);
-      const [frameId, idx] = f.key.split(':').map(Number);
-      f.options = await send({ type: 'frames.options', frameId, idx }) || [];
+  // `appId`: the application Auto apply just generated. Otherwise the one that matches this page (findApp).
+  async function autofill(appId) {
+    let app;
+    if (appId) app = await api('GET', `/api/applications/${appId}`);
+    else {
+      const found = await findApp();
+      app = found.application;
+      if (!app) {
+        askResume(found.choices);
+        throw new NeedsConfirm(found.choices.length ? 'No resume matches this page by its job link, company or role. Choose the job this form is for below.' : 'This profile has no generated resume yet. Generate one for this job first.');
+      }
     }
-    step('form', 'Matching answers. Questions about your experience are answered from the resume.');
-    const match = await api('POST', `/api/applications/${lastApp.id}/autofill-match`, { fields: todo });
-    const entries = Object.entries(match.values), files = {};
-    let filled = fields.length - todo.length, n = 0;
-    $('bar').hidden = false;
-    step('fill');
-    for (const [key, v] of entries) {
-      await checkpoint();
-      step('fill', `${++n} of ${entries.length}: ${(v.label || 'field').slice(0, 60)}`);
-      if (v.file && !files[v.file]) files[v.file] = await api('GET', `/api/applications/${lastApp.id}/files/${v.file}`);
-      const [frameId, idx] = key.split(':').map(Number);
-      if (await send({ type: 'frames.fill', frameId, idx, value: v.file ? { file: files[v.file] } : { value: v.value } })) filled++;
-      $('bar').firstElementChild.style.width = (n / entries.length) * 100 + '%';
-      await sleep(120);
+    step('form', `Using the resume and cover letter for ${app.job.title} at ${app.job.company}`);
+    try {
+      const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
+      const fields = frames.flatMap((f) => f.result.map((x) => ({ ...x, key: `${f.frameId}:${x.idx}` })));
+      if (!fields.length) throw new Error('No form fields found on this page.');
+      const todo = fields.filter((f) => !f.filled);
+      // Dropdowns that list their choices only once opened: open each and read them, so the answer is one of
+      // its real choices. A search box (places, schools) lists nothing until typed into.
+      const closed = todo.filter((f) => f.type === 'combobox' && !(f.options || []).length).slice(0, 60);
+      for (const [i, f] of closed.entries()) {
+        await checkpoint();
+        step('form', `Reading dropdown ${i + 1} of ${closed.length}: ${(f.label || '').slice(0, 50)}`);
+        const [frameId, idx] = f.key.split(':').map(Number);
+        const r = await send({ type: 'frames.options', frameId, idx }) || {};
+        f.options = r.options || [];
+        if (r.search) f.search = true;
+      }
+      step('form', `Matching ${todo.length} fields to your saved answers. The rest are answered by AI from your answers, the resume and this job.`);
+      const match = await api('POST', `/api/applications/${app.id}/autofill-match`, { fields: todo });
+      const entries = Object.entries(match.values), files = {};
+      let filled = fields.length - todo.length, n = 0;
+      $('bar').hidden = false;
+      step('fill');
+      for (const [key, v] of entries) {
+        await checkpoint();
+        step('fill', `${++n} of ${entries.length}: ${(v.label || 'field').slice(0, 60)}`);
+        if (v.file && !files[v.file]) files[v.file] = await api('GET', `/api/applications/${app.id}/files/${v.file}`);
+        const [frameId, idx] = key.split(':').map(Number);
+        const value = v.file ? { file: files[v.file] } : { value: v.value, ...(v.search ? { search: v.search } : {}) };
+        if (await send({ type: 'frames.fill', frameId, idx, value })) filled++;
+        $('bar').firstElementChild.style.width = (n / entries.length) * 100 + '%';
+        await sleep(120);
+      }
+      step('fill', '', 'done');
+      await api('POST', `/api/applications/${app.id}/autofill-result`, { total: fields.length, filled });
+      note(filled === fields.length ? 'ok' : 'warn', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
+      if (match.ai.length) note('ok', 'Answered by AI from your saved answers, this job and your resume. Check these:', match.ai.map((k) => `${match.values[k].label.slice(0, 70)}: ${String(match.values[k].value).slice(0, 60)}`));
+      if (match.ai_error) note('warn', `AI answers were skipped: ${match.ai_error}`);
+      if (match.unanswered.length) askForm(match.unanswered);
+      return `Autofill completed ${filled}/${fields.length}.`;
+    } finally {
+      send({ type: 'real.detach' }).catch(() => {}); // removes Chrome's "debugging" bar
     }
-    step('fill', '', 'done');
-    await api('POST', `/api/applications/${lastApp.id}/autofill-result`, { total: fields.length, filled });
-    note(filled === fields.length ? 'ok' : 'warn', `Autofill completed ${filled}/${fields.length}. Review the form, then submit it yourself.`);
-    if (match.ai.length) note('ok', 'Answered by AI from this job and your resume. Check these:', match.ai.map((k) => match.values[k].label.slice(0, 90)));
-    if (match.ai_error) note('warn', `AI answers were skipped: ${match.ai_error}`);
-    if (match.unanswered.length) askForm(match.unanswered);
-    return `Autofill completed ${filled}/${fields.length}.`;
+  }
+
+  // No resume matched the page: the person picks the job this form is for. The choice is remembered for this tab.
+  function askResume(choices) {
+    if (!choices.length) return;
+    const box = document.createElement('div');
+    box.className = 'note ask';
+    box.appendChild(document.createElement('b')).textContent = 'Which job is this form for?';
+    box.appendChild(document.createElement('p')).textContent = 'Its resume and cover letter are attached.';
+    const pick = box.appendChild(document.createElement('select'));
+    pick.setAttribute('aria-label', 'Job');
+    for (const a of choices) pick.add(new Option(`${a.job.title || 'Untitled role'} at ${a.job.company || 'unknown company'} (${a.created_at.slice(0, 10)})`, a.id));
+    const go = box.appendChild(document.createElement('button'));
+    go.className = 'btn';
+    go.textContent = 'Autofill with this resume';
+    go.onclick = async () => {
+      const id = Number(pick.value);
+      await send({ type: 'tabApp.set', id, profileId: Number($('profile').value) });
+      showPreview();
+      run('fill', () => autofill(id));
+    };
+    $('notes').appendChild(box);
   }
 
   // Questions nobody had an answer for, each with the same kind of control the form has (its dropdown choices,
@@ -690,7 +750,7 @@
   // Starting over replaces a run that was waiting for a pasted draft.
   const fresh = async () => { showJob(); if (pending) { await api('DELETE', `/api/applications/${pending.id}`).catch(() => {}); pending = null; } };
   $('gen').onclick = () => run('gen', async () => { await fresh(); await generate('manual'); return 'Resume generated successfully.'; });
-  $('fill').onclick = () => run('fill', autofill);
+  $('fill').onclick = () => run('fill', () => autofill());
   $('shoot').onclick = async () => {
     if (runState) return;
     $('shoot').disabled = true;
@@ -700,14 +760,15 @@
   $('preview').onclick = () => { if (pageApp) send({ type: 'openPreview', id: pageApp.id }).catch((e) => note('err', e.message)); };
   // The backend runs on this computer, so it opens the folder in File Explorer.
   $('folder').onclick = () => { if (pageApp) api('POST', `/api/applications/${pageApp.id}/open-folder`).catch((e) => note('err', e.message)); };
-  $('auto').onclick = () => run('auto', async () => { await fresh(); await generate('auto'); return 'Resume generated successfully. ' + await autofill(); });
+  // Autofill attaches exactly the resume this run made.
+  $('auto').onclick = () => run('auto', async () => { await fresh(); const id = await generate('auto'); return 'Resume generated successfully. ' + await autofill(id); });
   $('pasteGo').onclick = () => {
     const { id, profileId, auto } = pending;
     run(auto ? 'pasteAuto' : 'pasteGen', async () => {
       await api('POST', `/api/applications/${id}/draft`, { text: $('pasteText').value });
       await finish(id, profileId);
       $('pasteText').value = '';
-      return 'Resume generated successfully.' + (auto ? ' ' + await autofill() : '');
+      return 'Resume generated successfully.' + (auto ? ' ' + await autofill(id) : '');
     });
   };
   $('copyPrompt').onclick = async () => {

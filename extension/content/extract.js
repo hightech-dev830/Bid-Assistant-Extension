@@ -37,10 +37,12 @@
     return null;
   }
 
+  // Inert parse: nothing in the HTML loads or runs. Greenhouse sends its HTML entity-encoded, so decode that first.
   function htmlToText(html) {
-    const div = document.createElement('div');
-    div.innerHTML = String(html).replace(/<(br|\/p|\/li|\/h\d|\/div)>/gi, '$&\n');
-    return clean(div.textContent);
+    const parse = (h) => new DOMParser().parseFromString(h, 'text/html').body.textContent || '';
+    let h = String(html);
+    if (/&lt;\/?[a-z]/i.test(h) && !/<[a-z]/i.test(h)) h = parse(h);
+    return clean(parse(h.replace(/<(br\s*\/?|\/p|\/li|\/h\d|\/div)>/gi, '$&\n')));
   }
 
   function ldSalary(job) {
@@ -59,12 +61,21 @@
     }).filter(Boolean).join(' / ');
   }
 
+  // Cookie banners, consent and privacy dialogs, chat widgets and modals: never the posting.
+  const NOT_JOB = '[id*="onetrust" i], [class*="onetrust" i], [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], '
+    + '[id*="gdpr" i], [class*="gdpr" i], [id*="privacy" i], [class*="privacy-banner" i], #truste-consent-track, .truste_box_overlay, '
+    + '[role="dialog"], [aria-modal="true"], dialog, header, footer, nav, [class*="intercom" i], [id*="drift" i]';
+  const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 50 && r.height > 50 && getComputedStyle(el).visibility !== 'hidden'; };
+  // Text that is a cookie notice or a legal page, not a job.
+  const legalText = (t) => (t.slice(0, 3000).match(/cookie|consent|privacy (policy|preference|notice|choices)|opt[- ]out|tracking technolog|do not sell|personal information/gi) || []).length >= 4;
+
   // Largest block of readable text that looks like a job description.
   function genericDescription() {
     let best = null, bestScore = 0;
     for (const el of document.querySelectorAll('main, article, section, div')) {
       const t = el.innerText || '';
       if (t.length < 400 || t.length > 30000) continue;
+      if (el.closest(NOT_JOB) || !shown(el) || legalText(t)) continue;
       const keywords = (t.match(/responsibilit|requirement|qualification|experience|about (the|this) (role|job|position)|what you|benefits|we are looking/gi) || []).length;
       const linkChars = [...el.querySelectorAll('a')].reduce((n, a) => n + (a.innerText || '').length, 0);
       const score = (keywords + 1) * Math.min(t.length, 8000) * (1 - Math.min(0.9, linkChars / t.length)) / (1 + el.querySelectorAll('div').length / 40);
@@ -72,6 +83,31 @@
     }
     return best ? clean(best.innerText) : '';
   }
+
+  // Company career sites that show a Greenhouse posting in an embedded frame (?gh_jid=123).
+  // The board name comes from the embed's for= parameter, board links, or the site's name.
+  function greenhouseHint() {
+    const q = new URLSearchParams(location.search);
+    const id = (q.getAll('gh_jid')[0] || (/greenhouse\.io/.test(location.hostname) && q.get('token')) || '').replace(/\D/g, '');
+    if (!id) return null;
+    const boards = new Set();
+    for (const el of document.querySelectorAll('iframe[src*="greenhouse.io"], script[src*="greenhouse.io"], a[href*="greenhouse.io/"]')) {
+      const src = el.src || el.href || '';
+      try {
+        const u = new URL(src, location.href);
+        if (u.searchParams.get('for')) boards.add(u.searchParams.get('for'));
+        const m = u.pathname.match(/^\/(?!embed\b)([a-z0-9_-]+)\/jobs\b/i);
+        if (m) boards.add(m[1]);
+      } catch (e) { /* bad link */ }
+    }
+    const site = document.querySelector('meta[property="og:site_name"]')?.content || '';
+    const host = location.hostname.replace(/^(www|careers|jobs)\./, '').split('.')[0];
+    for (const b of [host, site.toLowerCase().replace(/[^a-z0-9]/g, ''), site.toLowerCase().split(/\s/)[0]]) if (b) boards.add(b);
+    return { id, boards: [...boards].slice(0, 6) };
+  }
+
+  // Page titles that name the careers page, not a role.
+  const GENERIC_TITLE = /^(careers?|jobs?|job (list|search|board|openings)|open (positions|roles)|employment|work with us|join (us|our team)|come work with us|current openings)\b|careers? (&|and) employment|^\s*$/i;
 
   // Pay only: skips stipends and benefits such as "$600/year for learning".
   function findSalary(t) {
@@ -109,13 +145,14 @@
     const ld = jsonLd();
     const sel = (keys) => (keys ? first(...keys) : '');
     const selection = clean(String(getSelection()));
-    const ogSite = document.querySelector('meta[property="og:site_name"]')?.content || '';
+    const ogSite = clean(document.querySelector('meta[property="og:site_name"]')?.content || '');
     const pageTitle = document.title || '';
+    const fromTitle = clean(pageTitle.split(/[|\-–—@]/)[0]);
 
     const job = {
       url: location.href.split('#')[0],
       source: adapter.source || location.hostname.replace(/^www\./, ''),
-      title: clean((ld && ld.title) || sel(adapter.title) || text('h1') || pageTitle.split(/[|\-–—@]/)[0]),
+      title: clean((ld && ld.title) || sel(adapter.title) || text('h1') || (GENERIC_TITLE.test(fromTitle) ? '' : fromTitle)),
       company: clean((ld && ld.hiringOrganization && (ld.hiringOrganization.name || ld.hiringOrganization)) || sel(adapter.company)),
       location: clean((ld && ldLocation(ld)) || sel(adapter.location)),
       salary: ld ? ldSalary(ld) : '',
@@ -124,19 +161,35 @@
     if (typeof job.company !== 'string') job.company = '';
     job.description = selection.length > 300 ? selection
       : (ld && ld.description && htmlToText(ld.description)) || sel(adapter.description) || genericDescription();
+    if (legalText(job.description)) job.description = '';
     if (!job.company) {
       // "Title at Company", "Title - Company", or the board subdomain/path (boards.greenhouse.io/acme).
       const at = pageTitle.match(/(?:\bat|@)\s+([^|\-–—]+)/i);
-      const parts = pageTitle.split(/\s[|\-–—]\s/).map(clean).filter(Boolean);
-      const slug = location.pathname.split('/').filter(Boolean)[0];
-      job.company = clean((at && at[1]) || (adapter.source && /greenhouse|lever|ashby/i.test(adapter.source) && slug) || parts[1] || ogSite);
+      const parts = pageTitle.split(/\s[|\-–—]\s/).map(clean).filter((p) => p && !GENERIC_TITLE.test(p));
+      const slug = new URLSearchParams(location.search).get('for') || location.pathname.split('/').filter((x) => x && x !== 'embed')[0];
+      job.company = clean((at && at[1]) || (adapter.source && /greenhouse|lever|ashby/i.test(adapter.source) && slug) || ogSite || parts[1] || '');
+      if (GENERIC_TITLE.test(job.company)) job.company = '';
     }
     if (!job.salary) job.salary = findSalary(job.description);
     job.is_remote = detectRemote(job, ld);
     job.title = job.title.slice(0, 250);
     job.company = job.company.slice(0, 200);
+    // Where a better copy of the posting may be: a Greenhouse posting id, or a page with no clear job of its own.
+    job.hint = { greenhouse: selection.length > 300 ? null : greenhouseHint(), weak: !ld && !adapter.source && selection.length <= 300 };
     return job;
   }
 
-  globalThis.__bidExtract = { extractJob };
+  // Takes title, company, location and text found elsewhere (Greenhouse API, an embedded frame).
+  function mergeJob(job, found) {
+    const out = { ...job };
+    for (const k of ['title', 'company', 'location', 'salary']) if (found[k]) out[k] = clean(String(found[k])).slice(0, k === 'title' ? 250 : 200);
+    if (found.description) out.description = /<\/?[a-z][^>]*>|&lt;\/?[a-z]/i.test(found.description) ? htmlToText(found.description) : clean(found.description);
+    if (found.source) out.source = found.source;
+    if (!found.salary) out.salary = findSalary(out.description) || job.salary;
+    const remote = detectRemote(out, null);
+    out.is_remote = remote === null ? job.is_remote : remote;
+    return out;
+  }
+
+  globalThis.__bidExtract = { extractJob, mergeJob, htmlToText };
 })();

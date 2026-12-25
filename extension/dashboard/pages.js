@@ -414,6 +414,8 @@ const PROVIDERS = { api: ['Claude API', 'claude_model', 'anthropic_api_key', 'An
   openai: ['OpenAI API', 'openai_model', 'openai_api_key', 'OpenAI API key', 'sk-...'], deepseek: ['DeepSeek API', 'deepseek_model', 'deepseek_api_key', 'DeepSeek API key', 'sk-...'] };
 // Step 1 can also run in the DeepSeek web chat, which the extension drives in this browser.
 const DRAFT_PROVIDERS = { deepseek_web: ['DeepSeek chat (in this browser)'], ...PROVIDERS };
+// Autofill answers want a light, fast model; these are used until one is chosen (OpenAI: its saved model).
+const LIGHT_MODELS = { api: 'claude-haiku-5-5', claude_code: 'haiku', deepseek: 'deepseek-chat' };
 
 async function settingsPage() {
   const [s, health, profiles] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/health'), api('GET', '/api/profiles')]);
@@ -423,6 +425,7 @@ async function settingsPage() {
       ${field('Active profile', `<select id="active">${options([['', 'None'], ...profiles.map((p) => [p.id, p.name])], active)}</select>`, 6, 'Stored in this browser')}${field('Backend URL', input('id="apiBase"', session.apiBase), 12, 'Stored in this browser')}</div></div>
     <div class="set"><div><h2>Step 1: first resume</h2><p class="sub">Gets the profile's DeepSeek prompt, your initial resume and the job description, and returns the resume as JSON. The DeepSeek chat runs in your own browser tab (stay logged in at chat.deepseek.com); an API gets the resume's text and runs in the backend.</p></div><div class="g" id="aiDraft"></div></div>
     <div class="set"><div><h2>Step 2: final resume</h2><p class="sub">The profile's Claude prompt is the system prompt; the step 1 resume JSON and the job description are the message. Returns the final resume and cover letter.</p></div><div class="g" id="aiFinal"></div></div>
+    <div class="set"><div><h2>Autofill answers</h2><p class="sub">Picks the right choice in each dropdown and answers the questions your saved answers do not cover, from your saved answers, the resume and the job. A light, fast model is enough: Haiku by default.</p></div><div class="g" id="aiFill"></div></div>
     <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the API calls (Claude, OpenAI, DeepSeek) and Claude Code sessions through a proxy. The DeepSeek chat runs in your browser and does not use it.</p></div><div class="g">
       <label class="tick s12"><input type="checkbox" class="sw" id="proxyOn" ${s.proxy_enabled ? 'checked' : ''}>Use a proxy for AI API calls</label>
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
@@ -442,10 +445,14 @@ async function settingsPage() {
   const steps = {
     draft: { box: '#aiDraft', list: DRAFT_PROVIDERS, provider: s.draft_provider || 'deepseek_web', effort: false },
     final: { box: '#aiFinal', list: PROVIDERS, provider: s.claude_provider, effort: true },
+    fill: { box: '#aiFill', list: PROVIDERS, provider: s.autofill_provider || s.claude_provider, effort: false },
   };
   // Step 1 keeps its own model (draft_model); step 2 keeps one per provider.
   // ("" is a real choice for Claude Code: the account's default model.)
-  const savedModel = (name, p) => (name === 'draft' && p === s.draft_provider ? s.draft_model ?? '' : s[PROVIDERS[p][1]]);
+  const savedModel = (name, p) => {
+    if (name === 'fill') return p === s.autofill_provider && s.autofill_model ? s.autofill_model : LIGHT_MODELS[p] || s[PROVIDERS[p][1]];
+    return name === 'draft' && p === s.draft_provider ? s.draft_model ?? '' : s[PROVIDERS[p][1]];
+  };
   function drawStep(name) {
     const st = steps[name], p = st.provider, id = (x) => name + x;
     const pick = field('Provider', `<select id="${id('Provider')}">${options(Object.entries(st.list).map(([k, v]) => [k, v[0]]), p)}</select>`);
@@ -484,7 +491,7 @@ async function settingsPage() {
     }
     loadModels();
   }
-  const drawAi = () => { drawStep('draft'); drawStep('final'); };
+  const drawAi = () => { drawStep('draft'); drawStep('final'); drawStep('fill'); };
   drawAi();
   hotkeySettings();
   const proxyValues = () => ({ proxy_enabled: $('#proxyOn').checked, proxy_url: $('#proxyUrl').value.trim(), proxy_username: $('#proxyUser').value.trim(), proxy_password: $('#proxyPass').value });
@@ -500,9 +507,10 @@ async function settingsPage() {
     drawAi();
   });
   $('#save').onclick = guard(async () => {
-    const draft = steps.draft.provider, final = steps.final.provider;
-    for (const [name, p] of [['draft', draft], ['final', final]]) {
-      if (p !== 'deepseek_web' && p !== 'claude_code' && !$(`#${name}Model`).value) throw new Error(`Choose a ${PROVIDERS[p][0]} model for step ${name === 'draft' ? 1 : 2} first.`);
+    const draft = steps.draft.provider, final = steps.final.provider, fill = steps.fill.provider;
+    const STEP_NAMES = { draft: 'step 1', final: 'step 2', fill: 'autofill answers' };
+    for (const [name, p] of [['draft', draft], ['final', final], ['fill', fill]]) {
+      if (p !== 'deepseek_web' && p !== 'claude_code' && !$(`#${name}Model`).value) throw new Error(`Choose a ${PROVIDERS[p][0]} model for ${STEP_NAMES[name]} first.`);
     }
     session.apiBase = $('#apiBase').value.trim().replace(/\/+$/, '') || DEFAULT_API;
     await chrome.storage.local.set({ apiBase: session.apiBase });
@@ -510,6 +518,7 @@ async function settingsPage() {
     Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), ...proxyValues(),
       draft_provider: draft, ...(draft === 'deepseek_web' ? { deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6) } : { draft_model: $('#draftModel').value }),
       claude_provider: final, [PROVIDERS[final][1]]: $('#finalModel').value, ...(final === 'api' ? { claude_effort: $('#effort').value } : {}),
+      autofill_provider: fill, autofill_model: $('#fillModel').value,
       job_fetch_minutes: Math.max(5, Number($('#jobMinutes').value) || 60),
       job_fetch_per_company: Math.max(1, Math.round(Number($('#jobPerCompany').value)) || 5),
       job_fetch_proxy_url: $('#jobProxyUrl').value.trim(), job_fetch_proxy_mode: $('#jobProxyMode').value }));
