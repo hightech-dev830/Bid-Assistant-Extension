@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { useJobLinksMeta, useJobLinksStats } from '../api/queries';
 import { BID_STATUSES, type FetchRun, type SourceRunCounts } from '../api/types';
 import { Empty, ErrorBox, Spinner } from '../components/ui';
+import { ApplicationsOverview } from '../features/applications/ApplicationsOverview';
 import { BarList, DailyBars } from '../features/overview/charts';
 import { BID_LABEL, WORK_MODE_LABEL } from '../features/jobLinks/constants';
 import { duration, num, timeAgo } from '../lib/format';
@@ -47,6 +48,10 @@ export function OverviewPage() {
         <Link className="btn" to="/jobs?bid_status=new">Review unbid jobs</Link>
       </header>
 
+      <h2 className="section-title">Applications</h2>
+      <ApplicationsOverview />
+
+      <h2 className="section-title">Job links</h2>
       <div className="stats">
         <Stat label="Open jobs" value={jobs.open} to="/jobs" hint={`${num(jobs.companies)} companies · ${num(jobs.with_salary)} with salary`} />
         <Stat label="New in 24 hours" value={jobs.new_24h} to="/jobs?days=1" hint={`${num(jobs.new_7d)} this week`} />

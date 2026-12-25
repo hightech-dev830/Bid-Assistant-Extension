@@ -17,10 +17,17 @@ The backend must be running (`backend\run.bat`, port 8765). Restart it after upd
 
 ## Pages
 
-- **Overview**: open / new / unbid job counts, bid pipeline, new jobs per day, work modes, keywords, recent fetch runs.
+- **Overview**: applications sent today and this week, follow-ups due, sent per day, and per profile
+  (sent, companies, interviews, response rate); then open / new / unbid job counts, bid pipeline, new jobs per day, work modes, keywords, recent fetch runs.
 - **Job links**: search and filter (job status, work mode, job type, company, keyword, date found, salary),
   bid-status tabs, inline and bulk bid-status changes, a detail panel with notes, history and the description.
   Filters are kept in the address bar, so a view can be bookmarked.
+- **Applications**: every application made with the extension, with a thumbnail of the job page as it was
+  when the resume was made (click it for the full page; arrow keys go to the next one). Filter by profile,
+  status (in progress / applied / interview / offer / rejected), date, *needs follow-up* (sent 7+ days ago with
+  no answer) and *with screenshot*; change the status inline; export the list as CSV. A row opens the resume and
+  cover letter sent (PDF opens, Word downloads), notes, history, cover letter and job description.
+  A filled form counts as sent: the extension cannot see the form being submitted.
 - **Fetch runs**: every run of the fetcher with its counts and errors.
 
 ## Bid status

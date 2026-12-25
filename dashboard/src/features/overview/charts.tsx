@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { shortDate } from '../../lib/format';
 
 /** New jobs per day: one series, one hue, a tooltip on hover or focus. */
-export function DailyBars({ data }: { data: { date: string; count: number }[] }) {
+/** unit: what a bar counts, in the tooltip ("new" jobs, "sent" applications). */
+export function DailyBars({ data, unit = 'new', noun = 'jobs' }: { data: { date: string; count: number }[]; unit?: string; noun?: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const max = Math.max(1, ...data.map((d) => d.count));
   const total = data.reduce((sum, d) => sum + d.count, 0);
@@ -13,11 +14,11 @@ export function DailyBars({ data }: { data: { date: string; count: number }[] })
         <span className="daily-max mono">{max.toLocaleString()}</span>
         {data.map((d, i) => (
           <button key={d.date} className="daily-col" onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}
-            aria-label={`${shortDate(d.date + 'T12:00')}: ${d.count} new jobs`}>
+            aria-label={`${shortDate(d.date + 'T12:00')}: ${d.count} ${unit} ${noun}`}>
             <span className={`daily-bar${d.count === 0 ? ' zero' : ''}`} style={{ height: `${(d.count / max) * 100}%` }} />
             {hover === i && (
               <span className={`tip${i > data.length / 2 ? ' left' : ''}`}>
-                <strong>{d.count.toLocaleString()}</strong> new · {shortDate(d.date + 'T12:00')}
+                <strong>{d.count.toLocaleString()}</strong> {unit} · {shortDate(d.date + 'T12:00')}
               </span>
             )}
           </button>
@@ -27,7 +28,7 @@ export function DailyBars({ data }: { data: { date: string; count: number }[] })
         <span>{shortDate(data[0]?.date + 'T12:00')}</span>
         <span>Today</span>
       </div>
-      <figcaption className="sr-only">{total} new jobs in the last {data.length} days</figcaption>
+      <figcaption className="sr-only">{total} {unit} {noun} in the last {data.length} days</figcaption>
     </figure>
   );
 }

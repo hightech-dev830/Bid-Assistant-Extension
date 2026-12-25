@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useJobLink, useUpdateBid } from '../../api/queries';
 import type { JobEvent } from '../../api/types';
 import { Drawer } from '../../components/Drawer';
@@ -91,7 +92,7 @@ export function JobDrawer({ id, onClose, onRemove }: { id: number | null; onClos
               <div className="linked">
                 <Icon name="plug" size={16} />
                 <span>
-                  Extension application #{job.application.id}: <strong>{label(job.application.status)}</strong>
+                  <Link to={`/applications?open=${job.application.id}`}>Extension application #{job.application.id}</Link>: <strong>{label(job.application.status)}</strong>
                   {job.application.profile_name && ` · profile ${job.application.profile_name}`}
                   {job.application.resume_name && ` · ${job.application.resume_name}`}
                 </span>

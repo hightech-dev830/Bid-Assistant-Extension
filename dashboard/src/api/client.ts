@@ -56,3 +56,30 @@ export async function api<T>(method: string, path: string, options: { body?: unk
   }
   return data as T;
 }
+
+/** A file from the backend (a picture, a CSV), with the login token, which an <img> or <a> cannot send. */
+export async function apiBlob(path: string, params?: Params): Promise<Blob> {
+  const token = tokenStore.get();
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}${queryString(params)}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch {
+    throw new ApiError(0, 'Cannot reach the backend. Is backend\\run.bat running?');
+  }
+  if (!res.ok) {
+    if (res.status === 401 && token) onUnauthorized();
+    const data = await res.json().catch(() => null);
+    throw new ApiError(res.status, (data && typeof data.detail === 'string' && data.detail) || `Request failed (${res.status})`);
+  }
+  return res.blob();
+}
+
+/** Saves a blob as a file in the browser's downloads. */
+export function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}

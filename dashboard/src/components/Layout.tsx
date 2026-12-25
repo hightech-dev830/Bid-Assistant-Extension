@@ -6,6 +6,7 @@ import { Icon, type IconName } from './Icon';
 const NAV: { to: string; label: string; icon: IconName }[] = [
   { to: '/', label: 'Overview', icon: 'grid' },
   { to: '/jobs', label: 'Job links', icon: 'link' },
+  { to: '/applications', label: 'Applications', icon: 'send' },
   { to: '/runs', label: 'Fetch runs', icon: 'refresh' },
 ];
 
@@ -20,7 +21,7 @@ export function Layout() {
           <span className="brand-mark">B</span>
           <div>
             <strong>Bid Assistant</strong>
-            <span>Job links</span>
+            <span>Job links &amp; applications</span>
           </div>
         </div>
         <nav className="nav">
