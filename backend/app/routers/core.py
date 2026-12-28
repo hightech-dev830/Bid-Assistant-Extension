@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .. import config
 from ..db import db_error, get_db, init_db, session_factory
-from ..models import Answer, Application, Profile, User
+from ..models import Answer, Application, Mailbox, Profile, User
 from ..security import (SECRET_KEYS, current_user, get_settings, make_token,
                         put_settings, verify_password)
 from ..services import catalog, docgen, llm, templates
@@ -158,6 +158,7 @@ def delete_profile(profile_id: int, user: User = Depends(current_user), db: Sess
     if db.query(Application).filter(Application.profile_id == p.id).count():
         raise HTTPException(409, "This profile has applications and cannot be deleted.")
     db.query(Answer).filter(Answer.profile_id == p.id).delete()
+    db.query(Mailbox).filter(Mailbox.profile_id == p.id).delete()
     db.delete(p)
     db.commit()
     return {"ok": True}

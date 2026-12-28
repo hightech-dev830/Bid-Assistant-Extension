@@ -31,6 +31,9 @@ DEFAULT_SETTINGS = {
     # "" provider = step 2's provider; "" model = that provider's light model (llm.LIGHT_MODELS).
     "autofill_provider": "",
     "autofill_model": "",
+    # Outlook mailboxes (profile email codes): the Application (client) ID of your own app registration in
+    # Microsoft Entra (personal Microsoft accounts allowed, public client flows on, Mail.Read permission).
+    "ms_client_id": "",
     # Auto apply presses Submit itself once every required field is filled (and checks for the success message).
     "auto_submit": True,
     # Proxy for the API calls and the Claude Code session (not for the DeepSeek web chat, which runs in the browser).

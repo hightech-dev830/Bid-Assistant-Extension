@@ -53,6 +53,28 @@ class Profile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+
+class Mailbox(Base):
+    """A profile's email account, read (never written) to pick up codes sites email during an application, e.g. the
+    Greenhouse security code. Gmail: IMAP with an app password. Outlook: Microsoft Graph, signed in once with a
+    device code; the refresh token is renewed by the backend."""
+    __tablename__ = "mailboxes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("profiles.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(20))  # gmail | outlook
+    address: Mapped[str] = mapped_column(String(320), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Gmail: the app password. Never returned by the API.
+    secret: Mapped[str] = mapped_column(Text, default="")
+    # Outlook: refresh_token, access_token, expires_at; while signing in: device_code, user_code, interval.
+    token: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | connected | error
+    last_error: Mapped[str] = mapped_column(Text, default="")
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_code_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
 class Job(Base):
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
