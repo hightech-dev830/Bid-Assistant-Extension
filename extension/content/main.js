@@ -587,7 +587,7 @@
   async function pageStatus() {
     const all = (await call('status')).filter((r) => r && r.result).map((r) => ({ frameId: r.frameId, ...r.result }));
     const first = (k) => (all.find((x) => x[k]) || {})[k] || '';
-    return { form: all.some((x) => x.fields >= 3 && x.submit), success: first('success'), check: first('check'),
+    return { form: all.some((x) => (x.fields >= 3 && x.submit) || x.application), human: all.some((x) => x.human), success: first('success'), check: first('check'),
       errors: all.flatMap((x) => x.errors), invalid: all.reduce((n, x) => n + x.invalid, 0), busy: all.some((x) => x.busy),
       submitFrame: all.some((x) => x.submit) ? all.find((x) => x.submit).frameId : null,
       checkFrame: all.some((x) => x.check) ? all.find((x) => x.check).frameId : null };
@@ -628,6 +628,7 @@
   // One round: scan, read dropdown choices, match (saved answers, then AI), fill. `fix`: only the required empty
   // fields and those the form marks as wrong; otherwise every empty field.
   async function fillPass(app, fix) {
+    await call('openUploads'); // "Attach resume" links that hide the file box
     const fields = await scanAll();
     if (!fields.length) throw new Error('No form fields found on this page.');
     const todo = fields.filter((f) => (fix ? needsWork(f) : !f.filled && !readerBox(f)));
@@ -673,17 +674,32 @@
     return (await scanAll()).filter(needsWork);
   }
 
-  // Shows the application form. Ashby's Apply opens a new page: this script ends there and the new page goes on
-  // (resumeRun), so the run's place is saved before the click.
+  // An application form already on this page, next to or under the job description (Greenhouse, JazzHR, Lever and
+  // others), whether or not the page also has an Apply button: name, email and phone or a resume upload among the
+  // fields. Read from the fields themselves, so a Submit this script does not recognize does not matter.
+  const APPLY_FIELDS = [/e-?mail/i, /\bname\b|first.?name|last.?name|full.?name/i, /phone|mobile|resume|\bcv\b/i];
+  async function formOnPage() {
+    const st = await pageStatus();
+    if (st.form) return true;
+    const fields = await scanAll();
+    const text = (f) => `${f.label || ''} ${f.name || ''} ${f.autocomplete || ''} ${f.inputType || ''} ${f.type === 'file' ? 'resume' : ''}`;
+    return fields.length >= 3 && APPLY_FIELDS.every((re) => fields.some((f) => re.test(text(f))));
+  }
+
+  // Shows the application form. Most pages have it on the job page itself, so the page is read first; only when
+  // there is no form is Apply (or Ashby's Application tab) pressed. Ashby's Apply opens a new page: this script ends
+  // there and the new page goes on (resumeRun), so the run's place is saved before the click.
   async function openApplication(app, submit, tries = 0) {
+    step('open', 'Looking for the application form on this page');
     for (let attempt = tries + 1; attempt <= 3; attempt++) {
       await checkpoint();
-      if ((await pageStatus()).form) return step('open', '', 'done');
-      step('open', attempt > 1 ? `Try ${attempt} of 3` : 'Pressing Apply');
+      if (await formOnPage()) return step('open', 'The form is on this page', 'done');
+      step('open', attempt > 1 ? `Try ${attempt} of 3` : 'No form on this page: pressing Apply');
       await saveRun({ appId: app.id, profileId: app.profile_id, phase: 'open', tries: attempt, submit });
       const r = (await call('openForm', [], 0))[0];
+      if (r && r.result === 'here') return step('open', 'The form is on this page', 'done');
       if (!r || r.result === 'none') break;
-      for (const end = Date.now() + 10000; Date.now() < end; await sleep(700)) if ((await pageStatus()).form) return step('open', '', 'done');
+      for (const end = Date.now() + 10000; Date.now() < end; await sleep(700)) if (await formOnPage()) return step('open', '', 'done');
     }
     throw new NeedsYou('The application form did not open. Open it, then press Autofill page (or fill it in yourself).');
   }
@@ -768,6 +784,91 @@
     return null;
   }
 
+  // Solves a reCAPTCHA v2 image challenge with GPT-4o vision: screenshot the page, send to the backend for analysis,
+  // click the matching tiles, and press Verify. Used when the audio challenge is blocked or fails.
+  async function solveCaptchaImage(app, anchor, bf) {
+    const switched = ((await call('captchaSwitchToImage', [], bf.frameId))[0] || {}).result;
+    if (!switched) return false;
+    const anchorChecked = async () => ((await call('captchaChecked', [], anchor.frameId))[0] || {}).result === true;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await checkpoint();
+      step('submit', attempt === 1 ? 'Analyzing the image challenge with AI' : `Image challenge attempt ${attempt} of 5`);
+      const info = ((await call('captchaImageInfo', [], bf.frameId))[0] || {}).result;
+      if (!info || !info.prompt || !info.rows) return false;
+      await sleep(400);
+      const screenshot = await send({ type: 'captcha.screenshot' });
+      if (!screenshot) { note('warn', 'Could not capture the screen for the image challenge.'); return false; }
+      let tiles;
+      try {
+        tiles = (await api('POST', '/api/captcha/solve-image', { screenshot, prompt: info.prompt, rows: info.rows, cols: info.cols })).tiles;
+      } catch (e) { note('warn', `Image analysis failed: ${e.message}`); return false; }
+      if (tiles && tiles.length) {
+        step('submit', `Clicking ${tiles.length} tile${tiles.length === 1 ? '' : 's'}`);
+        await call('captchaClickTiles', [tiles], bf.frameId);
+        await sleep(1000);
+      }
+      step('submit', 'Verifying');
+      const result = ((await call('captchaVerifyImage', [], bf.frameId))[0] || {}).result;
+      await sleep(2000);
+      if (await anchorChecked()) return true;
+      if (result === 'blocked') { note('warn', 'Google refused the CAPTCHA for this network.'); return false; }
+      if (result === 'empty') return await anchorChecked();
+    }
+    return await anchorChecked();
+  }
+
+  // Solves a reCAPTCHA v2: click the checkbox, try the audio challenge first (Whisper), fall back to image
+  // challenge (GPT-4o vision). Returns true when the box ends up checked.
+  async function solveCaptcha(app) {
+    const roles = (await call('captchaRole')).map((r) => ({ frameId: r.frameId, role: r.result })).filter((r) => r.role);
+    const anchor = roles.find((r) => r.role === 'anchor');
+    if (!anchor) return false;
+    const bframe = () => roles.find((r) => r.role === 'bframe');
+    const anchorChecked = async () => ((await call('captchaChecked', [], anchor.frameId))[0] || {}).result === true;
+    step('submit', 'Trying the reCAPTCHA checkbox');
+    const start = ((await call('captchaClickCheckbox', [], anchor.frameId))[0] || {}).result;
+    await sleep(1500);
+    if (await anchorChecked()) return true;
+    if (start === 'none') return false;
+    // The challenge iframe (bframe) comes in a moment later.
+    for (let i = 0; i < 20 && !bframe(); i++) {
+      await sleep(250);
+      for (const r of (await call('captchaRole')).map((x) => ({ frameId: x.frameId, role: x.result })).filter((x) => x.role)) {
+        if (!roles.find((o) => o.frameId === r.frameId)) roles.push(r);
+      }
+    }
+    const bf = bframe();
+    if (!bf) return await anchorChecked();
+    // Try audio first; fall back to image (GPT-4o vision) on failure.
+    let useImage = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await checkpoint();
+      step('submit', attempt === 1 ? 'Opening the audio challenge' : `Trying the audio challenge again (${attempt} of 3)`);
+      const opened = ((await call('captchaOpenAudio', [], bf.frameId))[0] || {}).result;
+      if (opened === 'blocked') { useImage = true; break; }
+      if (opened !== 'audio') { useImage = true; break; }
+      const url = ((await call('captchaAudioUrl', [], bf.frameId))[0] || {}).result;
+      if (!url) { useImage = true; break; }
+      step('submit', 'Transcribing the audio with OpenAI Whisper');
+      let text;
+      try { text = (await api('POST', '/api/captcha/transcribe', { audio_url: url })).text; }
+      catch (e) { note('warn', `Audio transcription failed: ${e.message}`); useImage = true; break; }
+      if (!text) { useImage = true; break; }
+      step('submit', `Entering "${text.slice(0, 60)}"`);
+      const result = ((await call('captchaEnterAnswer', [text], bf.frameId))[0] || {}).result;
+      await sleep(1500);
+      if (await anchorChecked()) return true;
+      if (result === 'blocked') { useImage = true; break; }
+      if (result !== 'wrong' && result !== 'audio') { useImage = true; break; }
+    }
+    if (await anchorChecked()) return true;
+    if (useImage) {
+      step('submit', 'Audio challenge unavailable, switching to image');
+      return await solveCaptchaImage(app, anchor, bf);
+    }
+    return await anchorChecked();
+  }
+
   // A CAPTCHA window or an emailed code: the person does it; the run waits up to 10 minutes for the success message.
   async function waitForYou(app, check) {
     if (check === 'code' && !app.mailTried) {
@@ -778,6 +879,22 @@
       if (st.success) return submitted(app, st.success);
       if (!st.check) return submitApplication(app, 2);
       check = st.check;
+    }
+    if (check === 'captcha' && !app.captchaTried) {
+      app.captchaTried = true; // once per run: after a failure, the person finishes it
+      try {
+        const solved = await solveCaptcha(app);
+        if (solved) {
+          step('submit', 'reCAPTCHA passed');
+          await sleep(1000);
+          const st = await pageStatus();
+          if (st.success) return submitted(app, st.success);
+          if (!st.check) return submitApplication(app, 2); // submit again with the token
+        }
+      } catch (e) {
+        if (e instanceof Stopped || e instanceof NeedsYou) throw e;
+        note('warn', `The CAPTCHA solver failed: ${e.message}`);
+      }
     }
     const what = check === 'captcha' ? 'Complete the security check on the page' : 'Enter the code the site sent to your email';
     step('submit', `${what}, then press Submit if it is still there. Waiting for you.`);
@@ -790,12 +907,42 @@
     }
     throw new NeedsYou('No confirmation within 10 minutes. Check the page and submit it yourself.');
   }
+  // An "I'm not a robot" box on the form: everything else is filled, the person ticks it, then the run goes on to
+  // Submit by itself.
+  async function waitForTick(app) {
+    step('submit', 'Tick "I\'m not a robot" on the page. Submit follows by itself.');
+    note('warn', 'Everything else is filled in. Tick "I\'m not a robot" and Bid Assistant submits the application.');
+    await call('showHuman');
+    send({ type: 'notify', title: 'Bid Assistant needs you', message: `Tick "I'm not a robot": ${app.job.title} at ${app.job.company}`, focus: true });
+    for (const end = Date.now() + 10 * 60000; Date.now() < end; await sleep(1000)) {
+      await checkpoint();
+      const st = await pageStatus();
+      if (st.success || !st.human) return st;
+    }
+    throw new NeedsYou('"I\'m not a robot" was not ticked within 10 minutes. Tick it and submit the application yourself.');
+  }
   // Submit, then read what the page says: success, a check for a person, or fields to fix (fixed and sent again,
   // 3 tries). With no clear answer it does not press Submit again: a second press could send the application twice.
   async function submitApplication(app, tries = 0) {
     for (let attempt = tries + 1; attempt <= 3; attempt++) {
       await checkpoint();
       let st = await pageStatus();
+      if (st.human) {
+        if (!app.captchaTried) {
+          app.captchaTried = true;
+          try {
+            if (await solveCaptcha(app)) {
+              step('submit', 'reCAPTCHA passed');
+              await sleep(1000);
+              st = await pageStatus();
+            } else { st = await waitForTick(app); }
+          } catch (e) {
+            if (e instanceof Stopped || e instanceof NeedsYou) throw e;
+            note('warn', `The CAPTCHA solver failed: ${e.message}`);
+            st = await waitForTick(app);
+          }
+        } else { st = await waitForTick(app); }
+      }
       if (st.success) return submitted(app, st.success);
       if (st.check) return waitForYou(app, st.check);
       if (st.submitFrame === null) throw new NeedsYou('No Submit button was found on this page. Check the form and submit it yourself.');
@@ -828,10 +975,224 @@
     throw new NeedsYou('The application did not go through after 3 tries. Fix these on the form and submit it yourself:', st.errors.slice(0, 8));
   }
 
+  // ---- Workday (*.myworkdayjobs.com) ------------------------------------------------------
+  // Apply -> "Autofill with Resume" -> create the account (profile email, password from Settings) or sign in, with
+  // the account verified from the link Workday emails -> upload the resume -> each step filled, then Save and
+  // Continue -> Review -> Submit. content/workday.js reads and presses the page; the run's place is saved at every
+  // stage so a full page load carries on (resumeRun).
+  const isWorkday = () => /(^|\.)(myworkdayjobs|myworkday|myworkdaysite)\.com$/i.test(location.hostname);
+  const wd = async (fn, args = []) => ((await call(fn, args, 0))[0] || {}).result;
+  const wdState = async () => (await wd('wdState')) || { stage: 'loading', errors: [] };
+  async function wdWait(test, ms = 20000) {
+    let st = await wdState();
+    for (const end = Date.now() + ms; Date.now() < end && !test(st);) {
+      await sleep(800);
+      await checkpoint();
+      st = await wdState();
+    }
+    return st;
+  }
+  // Waits up to 10 minutes for the person to get the page past `what`.
+  async function wdWaitForYou(app, what, past) {
+    step('open', `${what} Waiting for you.`);
+    note('warn', what);
+    send({ type: 'notify', title: 'Bid Assistant needs you', message: `${what} ${app.job.title} at ${app.job.company}`, focus: true });
+    const st = await wdWait(past, 10 * 60000);
+    if (!past(st)) throw new NeedsYou(`${what} Nothing changed within 10 minutes.`);
+    return st;
+  }
+  // The newest verification link emailed to the profile's mailboxes since the account was made, opened in a
+  // background tab. Up to 3 minutes.
+  async function wdVerify(app, acct) {
+    step('open', "Waiting for Workday's verification email in the profile's mailbox");
+    const since = (acct.createdAt || Date.now() - 15 * 60000) - 2 * 60000;
+    for (const end = Date.now() + 3 * 60000; Date.now() < end; await sleep(5000)) {
+      await checkpoint();
+      const r = await api('POST', '/api/mailboxes/link', { profile_id: app.profile_id, since, hosts: [location.hostname] });
+      if (r.link) {
+        step('open', `Opening the verification link from "${(r.subject || 'the email').slice(0, 60)}"`);
+        const v = await send({ type: 'tab.visit', url: r.link });
+        if (v && v.ok) { note('ok', 'Workday account verified from the email.'); return true; }
+        note('warn', `The verification link did not open: ${(v && v.error) || 'the page did not load'}`);
+        return false;
+      }
+      if (!r.mailboxes) { note('warn', r.errors[0] || 'This profile has no mailbox.'); return false; }
+      if (r.errors.length >= r.mailboxes) { note('warn', `The mailbox could not be read: ${r.errors[0]}`); return false; }
+    }
+    note('warn', 'No verification email from Workday within 3 minutes.');
+    return false;
+  }
+  // One Workday step: its own fixes ("How did you hear about us?", phone digits), every field, the required ones
+  // again, the fixes once more. Returns the required fields still empty.
+  async function wdFillStep(app, again) {
+    await wd('wdPrep');
+    try {
+      const { match } = await fillPass(app, again);
+      if (match.ai.length) note('ok', 'Answered by AI:', match.ai.map((k) => `${match.values[k].label.slice(0, 70)}: ${String(match.values[k].value).slice(0, 60)}`));
+      if (match.ai_error) note('warn', `AI answers were skipped: ${match.ai_error}`);
+    } catch (e) {
+      if (!/No form fields/.test(e.message)) throw e;
+    }
+    const left = await completeFields(app);
+    await wd('wdPrep');
+    return left;
+  }
+  const ACCOUNT_EXISTS = /already (exists|in use|registered|been used)|account (with this email )?(already )?exists|email address is (already )?(in use|taken)/i;
+  const NOT_VERIFIED = /not (been )?verified|verify your (account|email)|activate your account|account (is )?not (yet )?active/i;
+  const NO_ACCOUNT = /no account|account (does not|doesn't) exist|not (been )?registered|could not find an account/i;
+  const BAD_LOGIN = /wrong|incorrect|invalid|does not match|locked/i;
+
+  async function workdayFlow(app, submit, acct = {}) {
+    acct = { ...acct };
+    const tries = {};
+    const again = (key, max, message, items = []) => { tries[key] = (tries[key] || 0) + 1; if (tries[key] > max) throw new NeedsYou(message, items); return tries[key]; };
+    const save = () => saveRun({ appId: app.id, profileId: app.profile_id, phase: 'workday', submit, wd: acct });
+    let login = null;
+    const creds = async () => login || (login = await api('GET', `/api/profiles/${app.profile_id}/site-login`));
+    const goSignIn = async () => { await wd('wdOpen', ['signIn']); await wdWait((s) => s.stage !== 'createAccount', 10000); };
+    step('open', 'Workday: opening the application');
+    try {
+      let idle = 0;
+      for (const end = Date.now() + 45 * 60000; Date.now() < end;) {
+        await checkpoint();
+        const st = await wdState();
+        if (st.stage === 'done') return submitted(app, st.done);
+        if (st.stage === 'loading') {
+          if (++idle > 40) throw new NeedsYou('This Workday page was not recognized. Open the application yourself, then press Auto apply again.');
+          await sleep(1000);
+          continue;
+        }
+        idle = 0;
+
+        if (st.stage === 'job') {
+          // Counted in the saved run: Apply may load a new page.
+          acct.applied = (acct.applied || 0) + 1;
+          if (acct.applied > 2) throw new NeedsYou('Apply did not open the application. Press Apply yourself, then Auto apply again.');
+          step('open', 'Pressing Apply');
+          await save();
+          await wd('wdOpen', ['apply']);
+          await wdWait((s) => s.stage !== 'job', 15000);
+          continue;
+        }
+
+        if (st.stage === 'start') {
+          again('start', 2, 'The "Autofill with Resume" choice did not open. Choose it yourself, then Auto apply again.');
+          step('open', st.autofill ? 'Choosing "Autofill with Resume"' : 'Choosing "Apply Manually"');
+          await save();
+          await wd('wdOpen', [st.autofill ? 'autofill' : 'manual']);
+          await wdWait((s) => s.stage !== 'start', 15000);
+          continue;
+        }
+
+        if (st.stage === 'createAccount') {
+          if (acct.created || st.errors.some((e) => ACCOUNT_EXISTS.test(e))) { // this site already has the account
+            acct.created = true;
+            await save();
+            again('toSignIn', 2, 'Workday keeps showing Create Account for an account that exists. Sign in yourself, then press Auto apply again.');
+            step('open', 'The account exists: going to Sign In');
+            await goSignIn();
+            continue;
+          }
+          again('create', 2, 'The Workday account could not be created. Create it yourself, then press Auto apply again.');
+          const c = await creds();
+          step('open', `Creating the Workday account for ${c.email}`);
+          acct.createdAt = Date.now();
+          await save();
+          const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: true }]);
+          if (r !== 'pressed') throw new NeedsYou(`The Create Account form could not be filled (${r}). Create the account yourself, then press Auto apply again.`);
+          await sleep(1500);
+          const after = await wdWait((s) => s.stage !== 'createAccount' || s.errors.length > 0, 20000);
+          if (after.stage === 'createAccount' && after.errors.length && !after.errors.some((e) => ACCOUNT_EXISTS.test(e))) {
+            throw new NeedsYou('Workday did not accept the new account:', after.errors);
+          }
+          if (after.stage !== 'createAccount') { acct.created = true; await save(); }
+          continue;
+        }
+
+        if (st.stage === 'signIn') {
+          const needsVerify = st.verify || st.errors.some((e) => NOT_VERIFIED.test(e));
+          if (needsVerify && !acct.verifyTried) {
+            acct.verifyTried = true;
+            await save();
+            if (!(await wdVerify(app, acct))) {
+              await wdWaitForYou(app, 'Open the email Workday sent, press its verification link, then press Sign In on this page.',
+                (s) => !['signIn', 'createAccount', 'loading'].includes(s.stage));
+              continue;
+            }
+          } else if (st.errors.some((e) => NO_ACCOUNT.test(e)) && !acct.created) {
+            again('toCreate', 1, 'Workday says there is no account for this email and the Create Account page did not open. Create it yourself, then press Auto apply again.');
+            step('open', 'No account yet: going to Create Account');
+            await wd('wdOpen', ['create']);
+            await wdWait((s) => s.stage !== 'signIn', 10000);
+            continue;
+          } else if (tries.signIn && st.errors.some((e) => BAD_LOGIN.test(e) && !NOT_VERIFIED.test(e))) {
+            throw new NeedsYou('Workday did not accept the email and password from Settings. Sign in yourself, then press Auto apply again:', st.errors);
+          }
+          again('signIn', 3, 'Signing in to Workday did not work after 3 tries. Sign in yourself, then press Auto apply again.', st.errors);
+          const c = await creds();
+          step('open', `Signing in to Workday as ${c.email}`);
+          await save();
+          const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: false }]);
+          if (r !== 'pressed') throw new NeedsYou(`The Sign In form could not be filled (${r}). Sign in yourself, then press Auto apply again.`);
+          await sleep(1500);
+          await wdWait((s) => s.stage !== 'signIn' || s.errors.length > 0, 20000);
+          continue;
+        }
+
+        // A step of the application.
+        const name = st.step || 'this step';
+        if (/review/i.test(st.step) || /^submit$/i.test(st.next)) {
+          step('check', '', 'done');
+          if (!submit) {
+            note('ok', 'Every Workday step is filled. Review the application, then press Submit yourself.');
+            return 'Workday application filled: review it and submit it yourself.';
+          }
+          // Never pressed twice: after a reload the application may already have gone in.
+          if (acct.submitAt) throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
+          step('submit', 'Pressing Submit');
+          acct.submitAt = Date.now();
+          await save();
+          const r = await wd('wdNext', [{ submit: true }]);
+          if (r !== 'clicked') throw new NeedsYou(`The Submit button is ${r === 'disabled' ? 'not ready' : 'not there'}. Check the application and submit it yourself.`);
+          await sleep(1500);
+          const after = await wdWait((s) => s.stage === 'done' || s.errors.length > 0, 30000);
+          if (after.stage === 'done') return submitted(app, after.done);
+          if (after.errors.length) throw new NeedsYou('Workday did not take the application. Fix these and submit it yourself:', after.errors);
+          throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
+        }
+
+        const n = again('step:' + name, 3, `Workday's "${name}" step did not go through after 3 tries. Fix these, then continue yourself:`, st.errors);
+        await save();
+        if (st.upload && !st.uploaded) {
+          step('form', 'Uploading the resume: Workday fills in what it reads from it');
+          let file;
+          try { file = await api('GET', `/api/applications/${app.id}/files/resume_pdf`); } catch { file = await api('GET', `/api/applications/${app.id}/files/resume_docx`); }
+          if (!(await wd('wdUpload', [file]))) throw new NeedsYou('The resume could not be attached. Upload it yourself, then press Auto apply again.');
+          const up = await wdWait((s) => !!s.uploaded || s.errors.length > 0, 40000);
+          if (!up.uploaded) throw new NeedsYou('Workday did not take the resume:', up.errors.length ? up.errors : ['No "Successfully Uploaded" after 40 seconds.']);
+          await sleep(2500); // Workday reads the resume
+        }
+        step('fill', `Workday: ${name}${n > 1 ? ` (try ${n} of 3)` : ''}`);
+        const left = await wdFillStep(app, n > 1);
+        if (left.length && n >= 3) throw new NeedsYou(`${left.length} required field${left.length === 1 ? '' : 's'} on "${name}" could not be filled. Fill ${left.length === 1 ? 'it' : 'them'} in and continue yourself:`, left.map((f) => (f.label || f.type).slice(0, 80)));
+        step('fill', `Workday: ${name}: Save and Continue`);
+        const r = await wd('wdNext', [{ submit: false }]);
+        if (r === 'disabled' || r === 'none') { await sleep(1500); continue; }
+        if (r === 'submit') continue; // the last page: handled as the Review step
+        await sleep(1500);
+        await wdWait((s) => s.stage !== 'step' || s.step !== st.step || s.errors.length > 0, 20000);
+      }
+      throw new NeedsYou('The Workday application took more than 45 minutes. Check the page and finish it yourself.');
+    } finally {
+      send({ type: 'real.detach' }).catch(() => {});
+    }
+  }
+
   // Auto apply after the resume is made: open the form, fill, check, submit (Settings: Auto apply).
   async function applyFlow(appId) {
     const app = await api('GET', `/api/applications/${appId}`);
     const submit = settings.auto_submit !== false;
+    if (isWorkday()) return workdayFlow(app, submit);
     await openApplication(app, submit);
     return completeApplication(appId, submit);
   }
@@ -845,6 +1206,17 @@
         throw new NeedsConfirm(found.choices.length ? 'No resume matches this page by its job link, company or role. Choose the job this form is for below.' : 'This profile has no generated resume yet. Generate one for this job first.');
       }
       appId = found.application.id;
+    }
+    if (isWorkday() && (await wdState()).stage === 'step') { // this Workday step only; you press Save and Continue
+      const app = await api('GET', `/api/applications/${appId}`);
+      step('form', `Using the resume and cover letter for ${app.job.title} at ${app.job.company}`);
+      try {
+        const left = await wdFillStep(app, false);
+        step('check', '', left.length ? 'fail' : 'done');
+        if (left.length) throw new NeedsYou(`${left.length} required field${left.length === 1 ? '' : 's'} could not be filled:`, left.map((f) => (f.label || f.type).slice(0, 80)));
+        note('ok', 'This Workday step is filled. Check it, then press Save and Continue.');
+        return 'Workday step filled.';
+      } finally { send({ type: 'real.detach' }).catch(() => {}); }
     }
     return completeApplication(appId, false);
   }
@@ -870,6 +1242,7 @@
     if (runState) return;
     if (saved.profileId && [...$('profile').options].some((o) => Number(o.value) === saved.profileId)) $('profile').value = saved.profileId;
     run(saved.submit ? 'resume' : 'resumeFill', async () => {
+      if (saved.phase === 'workday') return workdayFlow(await api('GET', `/api/applications/${saved.appId}`), saved.submit, saved.wd || {});
       if (saved.phase === 'open') {
         step('open', 'Waiting for the form on the new page');
         for (const end = Date.now() + 12000; Date.now() < end && !(await pageStatus()).form;) await sleep(700);

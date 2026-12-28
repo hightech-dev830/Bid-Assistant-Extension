@@ -42,7 +42,8 @@
       ],
       "js": [
         "content/hotkeys.js",
-        "content/autofill.js"
+        "content/autofill.js",
+        "content/workday.js"
       ],
       "all_frames": true,
       "run_at": "document_idle"

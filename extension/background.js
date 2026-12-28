@@ -172,7 +172,10 @@ async function realClick({ x, y, mark, submit }, sender) {
     if (!(el === hit || el.contains(hit) || (lab && lab.contains(hit)))) return false;
     const button = hit.closest('button, input[type="submit"], input[type="image"]');
     const submits = !!button && (button.type === 'submit' || button.type === 'image') && !(el !== button && el.contains(button));
-    return allowSubmit || !submits;
+    // Some forms submit with a link: <a href="#">Submit Application</a>.
+    const link = hit.closest('a, [role="button"]');
+    const linkSubmits = !!link && /^\s*(submit|send)\b(.{0,20}\bapplication)?\s*$/i.test(link.textContent || '');
+    return allowSubmit || !(submits || linkSubmits);
   }, [x, y, mark || '', !!submit]);
   if (!check || check.result !== true) return false;
   const at = { x: x + off.x, y: y + off.y, button: 'left', clickCount: 1 };
@@ -234,6 +237,11 @@ const handlers = {
   // A hotkey pressed in any frame of a page: the panel lives in its top frame.
   hotkey: (m, sender) => chrome.tabs.sendMessage(sender.tab.id, { type: 'panel.hotkey', action: m.action }, { frameId: 0 }).catch(() => false),
   font: (m) => font(m.name),
+  'captcha.screenshot': async (m, sender) => {
+    const tab = await chrome.tabs.get(sender.tab.id);
+    try { return await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 85 }); }
+    catch { try { return await debuggerShot(sender.tab.id); } catch { return null; } }
+  },
   'capture.begin': (m, sender) => beginShots(sender),
   'capture.shot': (m, sender) => captureShot(sender),
   'capture.end': (m, sender) => endShots(sender),
@@ -311,6 +319,26 @@ const handlers = {
   'run.set': async (m, sender) => { await chrome.storage.session.set({ ['run' + sender.tab.id]: m.value }); return true; },
   'run.get': async (m, sender) => (await chrome.storage.session.get('run' + sender.tab.id))['run' + sender.tab.id] || null,
   'run.clear': async (m, sender) => { await chrome.storage.session.remove('run' + sender.tab.id); return true; },
+  // Opens a link from an email (Workday's "verify your account") in a background tab next to this one, waits until
+  // the site has handled it, closes it and says where it ended. Only http(s) links.
+  'tab.visit': async (m, sender) => {
+    if (!/^https?:\/\//i.test(m.url || '')) return { ok: false, error: 'Not a web link.' };
+    const tab = await chrome.tabs.create({ url: m.url, active: false, windowId: sender.tab.windowId, index: sender.tab.index + 1 });
+    const loaded = await new Promise((done) => {
+      const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(watch); done(false); }, 30000);
+      function watch(id, info) {
+        if (id !== tab.id || info.status !== 'complete') return;
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(watch);
+        done(true);
+      }
+      chrome.tabs.onUpdated.addListener(watch);
+    });
+    await new Promise((r) => setTimeout(r, 6000)); // the page's own script confirms the account after loading
+    const end = await chrome.tabs.get(tab.id).catch(() => null);
+    await chrome.tabs.remove(tab.id).catch(() => {});
+    return { ok: loaded, url: end ? end.url : '' };
+  },
 };
 const notified = new Map();
 chrome.notifications.onClicked.addListener((id) => {

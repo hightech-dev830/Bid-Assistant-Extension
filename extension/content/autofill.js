@@ -80,6 +80,14 @@
     }
     return '';
   }
+  // Choices with no question of their own ("Please check one of the boxes below"), as on the US self-identification
+  // forms: what they are about shows in the choices or the field name.
+  function groupQuestion(els, options) {
+    const label = groupLabel(els, options);
+    if (label && !/^(please )?(check|select|choose|tick|mark) (one|all|any)\b/i.test(label)) return label;
+    const about = `${options.join(' ')} ${els[0].name || ''}`;
+    return /disabilit/i.test(about) ? 'Disability status' : /veteran/i.test(about) ? 'Veteran status' : label;
+  }
   const required = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || /\*|\(required\)/i.test(label || '');
 
   // The part of the page that holds one question: the nearest ancestor with no other question's control in it.
@@ -108,6 +116,7 @@
   function invalidOf(els) {
     if (els.some((e) => e.getAttribute('aria-invalid') === 'true')) return true;
     const box = questionBox(els);
+    if (box && (box.matches('.has-error') || box.querySelector('.has-error'))) return true; // Bootstrap forms (JazzHR)
     return !!box && [...box.querySelectorAll('[class*="error" i], [role="alert"], [class*="invalid" i]')]
       .some((n) => visible(n) && (n.textContent || '').length < 200 && ERROR_TEXT.test(n.textContent || ''));
   }
@@ -195,6 +204,16 @@
         continue;
       }
       if (!visible(el) || helper(el)) continue;
+      // Workday's searchable list (a search box with chosen items shown as pills next to it): a dropdown that is
+      // filled when it shows a pill, whatever the search box holds. Filled by workday.js (search, then pick).
+      const wdBox = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id="multiselectInputContainer"]');
+      if (wdBox) {
+        const box = wdBox.closest('[data-automation-id^="formField"]') || wdBox.parentElement || wdBox;
+        const label = labelOf(el) || clean(box.querySelector('label, legend')?.textContent);
+        add({ type: 'combobox', label, name: el.id || '', inputType: 'search', options: [], required: required(el, label),
+              filled: !!box.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li') }, [el], { wdPrompt: true });
+        continue;
+      }
       const label = labelOf(el);
       const base = { label, name: el.name || el.id || '', autocomplete: el.autocomplete || '', inputType: type, filled: !!el.value, required: required(el, label) };
       if (el.tagName === 'SELECT') {
@@ -243,7 +262,7 @@
         const label = options[0] || labelOf(g.els[0]);
         add({ type: 'checkbox', label, name: g.els[0].name || '', filled: g.els[0].checked, required: required(g.els[0], label) }, g.els);
       } else {
-        const label = groupLabel(g.els, options);
+        const label = groupQuestion(g.els, options);
         add({ type: g.type === 'radio' ? 'radio' : 'checkbox-group', label, options, required: g.els.some((e) => e.required) || /\*|\(required\)/i.test(label),
               name: g.els[0].name || '', filled: g.els.some((e) => e.checked) }, g.els);
       }
@@ -301,6 +320,7 @@
   async function options(idx) {
     const item = scanned[idx];
     if (!item || item.type !== 'combobox') return { options: [] };
+    if (item.wdPrompt) return { options: [], search: true }; // choices come from searching (workday.js)
     const el = item.els[0];
     await openList(el);
     let found = [];
@@ -424,6 +444,31 @@
     return el.files.length === 1;
   }
 
+  // Some forms (JazzHR) show only small links, "Attach resume or Paste resume", and keep the file box hidden, or
+  // add it only after the link is pressed. Presses each such link once, so the box is there to scan and fill and
+  // the attached file's name shows. The computer's own file window is kept from opening.
+  const pressed = new WeakSet();
+  async function openUploads() {
+    if (controls().length < 3) return 0;
+    const links = [...document.querySelectorAll('a, button, [role="button"]')].filter((b) => {
+      const t = textOf(b);
+      if (pressed.has(b) || t.length > 40 || !/^(attach|upload|add|choose|select|browse)\b.*\b(resume|résumé|cv|cover letter)\b/i.test(t)) return false;
+      if (/dropbox|google|drive|linkedin|indeed|paste|autofill/i.test(t) || !visible(b) || !staysHere(b) || b.type === 'submit' && b.closest('form') && b.hasAttribute('type')) return false;
+      // The nearest part of the page with a file box: when that box is already on show there is nothing to open.
+      for (let n = b.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++) {
+        const file = n.querySelector('input[type="file"]');
+        if (file) return !visible(file) && !file.files.length;
+      }
+      return true;
+    });
+    const noWindow = (e) => { if (e.target.matches && e.target.matches('input[type="file"]')) e.preventDefault(); };
+    document.addEventListener('click', noWindow, true);
+    try {
+      for (const b of links) { pressed.add(b); b.click(); await sleep(300); }
+    } finally { document.removeEventListener('click', noWindow, true); }
+    return links.length;
+  }
+
   const pickIndex = (texts, want) => bestChoice(texts, want);
 
   // values: { idx: { value, search? } | { file: {filename, mime, b64} } }. Returns the idx list actually filled.
@@ -436,6 +481,7 @@
       let ok = false;
       try {
         if (v.file) ok = attachFile(el, v.file);
+        else if (item.wdPrompt && globalThis.__bidWorkday) ok = await globalThis.__bidWorkday.prompt(el, Array.isArray(v.value) ? v.value[0] : String(v.value));
         else if (item.type === 'text' || item.type === 'textarea') ok = await fillText(el, String(v.value));
         else if (item.type === 'select') {
           const opts = [...el.options];
@@ -472,14 +518,38 @@
   const controls = () => [...document.querySelectorAll('input, textarea, select')].filter((el) =>
     !SKIP_TYPES.has((el.getAttribute('type') || el.tagName).toLowerCase()) && !helper(el) && !el.disabled && (visible(el) || el.type === 'file'));
   const textOf = (b) => clean(b.innerText || b.value || b.getAttribute('aria-label') || '');
+  // A link that acts on this page instead of leading to another one.
+  const staysHere = (b) => b.tagName !== 'A' || /^(#.*|javascript:.*|)$/i.test((b.getAttribute('href') || '').trim());
   function submitButton() {
-    const cands = [...document.querySelectorAll('button, input[type="submit"], [role="button"]')].filter(visible);
+    // JazzHR's Submit is a link: <a href="#" class="btn">Submit Application</a>.
+    const cands = [...document.querySelectorAll('button, input[type="submit"], [role="button"], a')].filter((b) => staysHere(b) && visible(b));
     return cands.find((b) => /^(submit( (your |my |the )?application)?|send( (my|your))? application|submit and apply|complete( (my|your))? application|finish application)$/i.test(textOf(b)))
       || cands.find((b) => b.type === 'submit' && b.closest('form') && /submit|send|apply/i.test(textOf(b)) && !/linkedin|indeed|google|autofill/i.test(textOf(b)));
   }
+  // An application form by its fields: name, email, and a resume upload or phone. It may sit next to or under the
+  // job description, with no Apply button and a Submit this script does not recognize.
+  function applicationForm() {
+    const list = controls();
+    if (list.length < 3) return false;
+    const has = (re, type) => list.some((el) => el.type === type || re.test(`${labelOf(el)} ${el.name || ''} ${el.id || ''}`));
+    return has(/e-?mail/i, 'email') && has(/\bname\b|first_?name|last_?name|full_?name/i) && (has(/phone|mobile/i, 'tel') || has(/resume|\bcv\b/i, 'file'));
+  }
+  // An "I'm not a robot" box on the form that is not ticked yet. Only a person ticks it.
+  function humanBox() {
+    const box = [...document.querySelectorAll('iframe')].find((f) => /recaptcha\/(api2|enterprise)\/anchor|hcaptcha\.com/.test(f.src) &&
+      !/size=invisible/.test(f.src) && !f.closest('.grecaptcha-badge') && visible(f) && f.getBoundingClientRect().width > 140);
+    if (!box) return null;
+    const answers = [...document.querySelectorAll('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')];
+    return answers.some((a) => a.value) ? null : box;
+  }
+  function showHuman() {
+    const box = humanBox();
+    if (box) box.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return !!box;
+  }
   // What this frame shows: a form, a Submit button, a success message, errors, a check for a person, work in progress.
   function status() {
-    const out = { fields: controls().length, submit: !!submitButton(), success: '', errors: [], invalid: 0, check: '', busy: false, url: location.href };
+    const out = { fields: controls().length, submit: !!submitButton(), application: applicationForm(), human: !!humanBox(), success: '', errors: [], invalid: 0, check: '', busy: false, url: location.href };
     if (/\/confirmation\b|\/thank[-_]?you\b|\/success\b/i.test(location.pathname)) out.success = 'Confirmation page: ' + location.pathname;
     const page = document.body ? document.body.innerText || '' : ''; // one read: most pages need no closer look
     for (const n of SUCCESS.test(page) ? document.querySelectorAll('[role="alert"], [role="status"], [class*="success" i], [class*="confirm" i], [class*="thank" i], h1, h2, h3, h4, p, div, span') : []) {
@@ -494,7 +564,7 @@
       if (t && t.length < 200 && ERROR_TEXT.test(t) && visible(n) && !n.querySelector('[class*="error" i]')) errs.add(t);
     }
     out.errors = [...errs].slice(0, 12);
-    out.invalid = [...document.querySelectorAll('[aria-invalid="true"]')].filter((el) => visible(el) || el.type === 'file').length;
+    out.invalid = [...document.querySelectorAll('[aria-invalid="true"], .has-error')].filter((el) => visible(el) || el.type === 'file').length;
     // A person must act: a CAPTCHA challenge window, or a code sent by email.
     const big = (f, w, h) => { const r = f.getBoundingClientRect(); return r.width > w && r.height > h && visible(f); };
     if ([...document.querySelectorAll('iframe')].some((f) => (/recaptcha\/(api2|enterprise)\/bframe|hcaptcha\.com/.test(f.src) && big(f, 150, 150)) ||
@@ -507,7 +577,7 @@
   }
   // Shows the application form: already here, or behind an Apply button or an Application tab (Ashby).
   async function openForm() {
-    if (controls().length >= 3 && submitButton()) return 'here';
+    if ((controls().length >= 3 && submitButton()) || applicationForm()) return 'here';
     const BAD = /linkedin|indeed|seek|autofill|my ?greenhouse|google|dropbox|share|save|refer|sign ?in|log ?in/i;
     const score = (b) => {
       const t = textOf(b);
@@ -561,12 +631,117 @@
     return el.value === code ? 'entered' : 'none';
   }
 
+  // ---- reCAPTCHA v2 audio challenge ------------------------------------------------
+  // Runs inside Google's reCAPTCHA iframes (anchor and bframe), reached from the top content script via
+  // frames.call. Nothing here tries to bypass a CAPTCHA Google has refused (the "Try again later" screen):
+  // the top script sees it and hands the step to the person.
+  function captchaRole() {
+    const url = location.href;
+    if (/\/recaptcha\/(api2|enterprise)\/anchor/.test(url)) return 'anchor';
+    if (/\/recaptcha\/(api2|enterprise)\/bframe/.test(url)) return 'bframe';
+    return '';
+  }
+  function captchaChecked() {
+    const box = document.querySelector('#recaptcha-anchor');
+    return !!(box && (box.getAttribute('aria-checked') === 'true' || box.classList.contains('recaptcha-checkbox-checked')));
+  }
+  async function captchaClickCheckbox() {
+    const box = document.querySelector('#recaptcha-anchor');
+    if (!box) return 'none';
+    if (captchaChecked()) return 'checked';
+    box.scrollIntoView({ block: 'center', behavior: 'instant' });
+    await sleep(120);
+    if (!(await realClick(box))) box.click();
+    for (let i = 0; i < 20; i++) { await sleep(150); if (captchaChecked()) return 'checked'; }
+    return 'challenge';
+  }
+  function captchaBframeState() {
+    if (document.querySelector('.rc-doscaptcha-header-text, .rc-doscaptcha-body-text')) return 'blocked';
+    const err = document.querySelector('.rc-audiochallenge-error-message');
+    if (err && visible(err)) return 'wrong';
+    const audio = document.querySelector('#audio-response');
+    if (audio && visible(audio)) return 'audio';
+    if (document.querySelector('#recaptcha-audio-button')) return 'image';
+    return 'empty';
+  }
+  async function captchaOpenAudio() {
+    for (let i = 0; i < 20 && !document.querySelector('#recaptcha-audio-button'); i++) await sleep(150);
+    const state = captchaBframeState();
+    if (state === 'blocked') return 'blocked';
+    if (state === 'audio') return 'audio';
+    const b = document.querySelector('#recaptcha-audio-button');
+    if (!b) return 'none';
+    b.scrollIntoView({ block: 'center', behavior: 'instant' });
+    await sleep(150);
+    if (!(await realClick(b))) b.click();
+    for (let i = 0; i < 30; i++) { await sleep(150); if (document.querySelector('#audio-response, .rc-doscaptcha-header-text')) break; }
+    return captchaBframeState();
+  }
+  function captchaAudioUrl() {
+    const link = document.querySelector('.rc-audiochallenge-tdownload-link');
+    if (link && link.href) return link.href;
+    const audio = document.querySelector('#audio-source') || document.querySelector('audio source') || document.querySelector('audio');
+    const src = audio && (audio.src || audio.getAttribute('src'));
+    return src && /^https?:/.test(src) ? src : '';
+  }
+  async function captchaEnterAnswer(text) {
+    const input = document.querySelector('#audio-response');
+    const verify = document.querySelector('#recaptcha-verify-button');
+    if (!input || !verify) return 'none';
+    input.focus();
+    await fillText(input, text);
+    await sleep(200);
+    if (!(await realClick(verify))) verify.click();
+    for (let i = 0; i < 25; i++) { await sleep(200); const s = captchaBframeState(); if (s === 'wrong' || s === 'blocked' || s === 'empty') return s; }
+    return captchaBframeState();
+  }
+
+  // ---- reCAPTCHA v2 image challenge (vision AI fallback) -------------------
+  function captchaImageInfo() {
+    const desc = document.querySelector('.rc-imageselect-desc-no-canonical') || document.querySelector('.rc-imageselect-desc') || document.querySelector('.rc-imageselect-instructions');
+    const prompt = desc ? clean(desc.innerText || desc.textContent || '') : '';
+    const table = document.querySelector('table.rc-imageselect-table');
+    const rows = table ? table.rows.length : 0;
+    const cols = rows && table.rows[0] ? table.rows[0].cells.length : 0;
+    return { prompt, rows, cols };
+  }
+  async function captchaClickTiles(tiles) {
+    const table = document.querySelector('table.rc-imageselect-table');
+    if (!table) return 0;
+    const cols = table.rows[0] ? table.rows[0].cells.length : 3;
+    let clicked = 0;
+    for (const t of tiles) {
+      const r = Math.floor((t - 1) / cols), c = (t - 1) % cols;
+      if (!table.rows[r] || !table.rows[r].cells[c]) continue;
+      table.rows[r].cells[c].click();
+      clicked++;
+      await sleep(350);
+    }
+    return clicked;
+  }
+  async function captchaSwitchToImage() {
+    const btn = document.querySelector('#recaptcha-image-button');
+    if (btn) { btn.click(); await sleep(600); }
+    return !!document.querySelector('table.rc-imageselect-table');
+  }
+  async function captchaVerifyImage() {
+    const verify = document.querySelector('#recaptcha-verify-button');
+    if (!verify) return 'none';
+    verify.click();
+    for (let i = 0; i < 30; i++) {
+      await sleep(300);
+      if (document.querySelector('.rc-doscaptcha-header-text')) return 'blocked';
+    }
+    if (document.querySelector('table.rc-imageselect-table')) return 'image';
+    return 'empty';
+  }
+
   // While fields are read or filled, nothing may submit the form: a click that lands on a submit button, or an
   // Enter key in a text box (the browser then submits the form), is stopped here before the page sees it.
   // Only the Submit step (submitForm) runs without this lock.
   let locked = 0;
   const submitControl = (t) => {
-    const b = t && t.closest ? t.closest('button, input[type="submit"], input[type="image"], [role="button"]') : null;
+    const b = t && t.closest ? t.closest('button, input[type="submit"], input[type="image"], [role="button"], a') : null;
     return !!b && (b.type === 'submit' || b.type === 'image' || b === submitButton());
   };
   const block = (e) => {
@@ -577,6 +752,11 @@
   for (const type of ['submit', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']) addEventListener(type, block, true);
   const withLock = async (fn) => { locked++; try { return await fn(); } finally { setTimeout(() => { locked--; }, 500); } };
 
-  globalThis.__bidAssist = { scan, fill: (v) => withLock(() => fill(v)), options: (i) => withLock(() => options(i)), status, openForm, submitForm,
-    enterCode: (c) => withLock(() => enterCode(c)) };
+  globalThis.__bidAssist = { scan, fill: (v) => withLock(() => fill(v)), options: (i) => withLock(() => options(i)), status, openForm, submitForm, showHuman,
+    openUploads: () => withLock(openUploads),
+    enterCode: (c) => withLock(() => enterCode(c)),
+    captchaRole, captchaChecked, captchaClickCheckbox, captchaBframeState, captchaOpenAudio, captchaAudioUrl, captchaEnterAnswer,
+    captchaImageInfo, captchaClickTiles, captchaSwitchToImage, captchaVerifyImage,
+    // For workday.js (loaded after this file): the helpers it builds on.
+    _h: { sleep, clean, visible, realClick, realKey, realType, realReady, setValue, fillText, bestChoice, setChecked, attachFile, withLock } };
 })();
