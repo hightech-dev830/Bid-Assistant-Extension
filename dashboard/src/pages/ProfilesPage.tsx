@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { saveBlob } from '../api/client';
-import { adminApi, INFO_LINKS, INFO_PERSONAL, type ProfileChange, type ProfileWithStats } from '../api/admin';
-import { useProfileAction, useProfiles, useSaveProfile, useTemplates } from '../api/adminQueries';
+import { adminApi, INFO_LINKS, INFO_PERSONAL, mailApi, type Mailbox, type ProfileChange, type ProfileWithStats } from '../api/admin';
+import { useAllMailboxes, useMailAction, useProfileAction, useProfiles, useSaveProfile, useTemplates } from '../api/adminQueries';
+import { MailboxesCard } from '../features/admin/MailboxesCard';
 import { Icon } from '../components/Icon';
 import { Empty, ErrorBox, Spinner, Tag } from '../components/ui';
 import { num, timeAgo } from '../lib/format';
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
+
+/** The profile card's mailbox tag: how many work, or that one needs attention. */
+function mailTag(boxes: Mailbox[]) {
+  const used = boxes.filter((b) => b.enabled);
+  if (!used.length) return null;
+  const bad = used.filter((b) => b.status !== 'connected').length;
+  return bad ? <Tag tone="red">Mailbox needs attention</Tag> : <Tag tone="green"><Icon name="mail" size={13} /> {used.length}</Tag>;
+}
 
 function readFile(file: File): Promise<string> {
   return new Promise((done, fail) => {
@@ -33,6 +42,8 @@ export function ProfilesPage() {
   const create = useProfileAction((name: string) => adminApi.createProfile(name));
   const importer = useProfileAction((data: unknown) => adminApi.importProfile(data));
   const importInput = useRef<HTMLInputElement>(null);
+  const mailboxes = useAllMailboxes().data ?? [];
+  const checkAll = useMailAction(() => mailApi.checkAll());
 
   const addProfile = () => {
     const name = window.prompt("The person's name:");
@@ -57,13 +68,18 @@ export function ProfilesPage() {
           <p className="muted">The people you apply for: details used on resumes and forms, the initial resume, the template and the AI prompts.</p>
         </div>
         <div className="row gap-sm">
+          {mailboxes.length > 0 && (
+            <button className="btn line" onClick={() => checkAll.mutate(undefined)} disabled={checkAll.isPending} title="Sign in to every mailbox now and see that each works">
+              <Icon name="mail" /> {checkAll.isPending ? 'Checking mailboxes…' : 'Check all mailboxes'}
+            </button>
+          )}
           <button className="btn line" onClick={() => importInput.current?.click()} disabled={importer.isPending}><Icon name="upload" /> Import profile</button>
           <button className="btn" onClick={addProfile} disabled={create.isPending}><Icon name="plus" /> New profile</button>
           <input ref={importInput} type="file" accept=".json,application/json" hidden
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importFile(f); }} />
         </div>
       </header>
-      {(create.error || importer.error) && <ErrorBox error={create.error ?? importer.error} />}
+      {(create.error || importer.error || checkAll.error) && <ErrorBox error={create.error ?? importer.error ?? checkAll.error} />}
 
       {isLoading ? <Spinner /> : error ? <ErrorBox error={error} /> : !profiles?.length ? (
         <section className="card"><Empty icon="user" title="No profiles yet">Add the person whose applications you manage, or import a profile file.</Empty></section>
@@ -80,6 +96,7 @@ export function ProfilesPage() {
                     {p.problems.length ? <Tag tone="amber">Not ready</Tag> : <Tag tone="green">Ready</Tag>}
                     <Tag>{num(p.stats.sent)} sent</Tag>
                     {p.stats.unanswered > 0 && <Tag tone="violet">{num(p.stats.unanswered)} to answer</Tag>}
+                    {mailTag(mailboxes.filter((b) => b.profile_id === p.id))}
                   </span>
                 </span>
               </button>
@@ -190,6 +207,8 @@ function ProfileEditor({ profile: p, onDeleted }: { profile: ProfileWithStats; o
           ))}
         </div>
       </section>
+
+      <MailboxesCard profileId={p.id} />
 
       <div className="grid-2">
         <section className="card">

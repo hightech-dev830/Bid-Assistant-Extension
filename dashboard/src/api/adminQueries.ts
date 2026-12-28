@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { adminApi, type ProfileChange, type QuestionsData } from './admin';
+import { adminApi, mailApi, type ProfileChange, type QuestionsData } from './admin';
 
 export const adminKeys = {
   profiles: ['admin', 'profiles'] as const,
@@ -56,4 +56,20 @@ export function useSetAnswer() {
 export function useQuestionAction<T, R>(fn: (arg: T) => Promise<R>) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: fn, onSuccess: () => qc.invalidateQueries({ queryKey: ['admin'] }) });
+}
+
+export const mailKeys = {
+  all: ['mail', 'all'] as const,
+  profile: (id: number) => ['mail', 'profile', id] as const,
+  msClientId: ['mail', 'ms-client-id'] as const,
+};
+export const useAllMailboxes = () => useQuery({ queryKey: mailKeys.all, queryFn: mailApi.all });
+export const useProfileMailboxes = (profileId: number) =>
+  useQuery({ queryKey: mailKeys.profile(profileId), queryFn: () => mailApi.ofProfile(profileId) });
+export const useMsClientId = () => useQuery({ queryKey: mailKeys.msClientId, queryFn: mailApi.msClientId });
+
+/** Any mailbox change: reload every mailbox list (the profile's and the overview). */
+export function useMailAction<T, R>(fn: (arg: T) => Promise<R>) {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: fn, onSettled: () => qc.invalidateQueries({ queryKey: ['mail'] }) });
 }

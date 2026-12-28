@@ -95,3 +95,38 @@ export const adminApi = {
   setAnswer: (profileId: number, key: string, answer: string) =>
     api<AnswerCell>('POST', `/api/admin/answers/${profileId}`, { body: { key, answer } }),
 };
+
+/** A profile's email account, read to pick up codes sites email during an application (backend routers/mailboxes.py). */
+export interface Mailbox {
+  id: number;
+  profile_id: number;
+  profile_name: string;
+  provider: 'gmail' | 'outlook';
+  address: string;
+  enabled: boolean;
+  status: 'pending' | 'connected' | 'error';
+  last_error: string;
+  has_password: boolean;
+  last_checked_at: string | null;
+  last_code_at: string | null;
+  /** Outlook while signing in: open verification_uri and enter user_code. */
+  signin: { user_code: string; verification_uri: string; interval: number; expires_at: string } | null;
+}
+
+export const mailApi = {
+  all: () => api<Mailbox[]>('GET', '/api/mailboxes'),
+  ofProfile: (profileId: number) => api<Mailbox[]>('GET', `/api/profiles/${profileId}/mailboxes`),
+  addGmail: (profileId: number, address: string, app_password: string) =>
+    api<Mailbox>('POST', `/api/profiles/${profileId}/mailboxes`, { body: { provider: 'gmail', address, app_password } }),
+  addOutlook: (profileId: number) => api<Mailbox>('POST', `/api/profiles/${profileId}/mailboxes`, { body: { provider: 'outlook' } }),
+  connect: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/connect`),
+  poll: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/poll`),
+  check: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/check`),
+  checkAll: () => api<Mailbox[]>('POST', '/api/mailboxes/check-all'),
+  update: (id: number, change: { enabled?: boolean; address?: string; app_password?: string }) =>
+    api<Mailbox>('PUT', `/api/mailboxes/${id}`, { body: change }),
+  remove: (id: number) => api<{ ok: boolean }>('DELETE', `/api/mailboxes/${id}`),
+  /** The Microsoft app (client) ID Outlook sign-in uses: a user setting. */
+  msClientId: () => api<{ ms_client_id?: string }>('GET', '/api/settings').then((s) => s.ms_client_id ?? ''),
+  setMsClientId: (ms_client_id: string) => api<{ ms_client_id?: string }>('PUT', '/api/settings', { body: { ms_client_id } }),
+};
