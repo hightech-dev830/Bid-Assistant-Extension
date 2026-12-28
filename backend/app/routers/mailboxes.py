@@ -228,6 +228,39 @@ def find_code(body: dict = Body(...), user: User = Depends(current_user), db: Se
             "received_at": m["received_at"].isoformat() if m["received_at"] else None, "errors": errors}
 
 
+@router.post("/mailboxes/link")
+def find_link(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """{profile_id, since, hosts?, senders?}: the newest account-verification link (Workday's "verify your account")
+    emailed to the profile's mailboxes after `since`. One look; the caller asks again while it waits."""
+    p = own_profile(db, user, int(body.get("profile_id") or 0))
+    since = _since(body.get("since"))
+    hosts = tuple(str(h).lower() for h in body.get("hosts") or ())
+    senders = tuple(s.lower() for s in body.get("senders") or ()) or ("myworkday", "workday")
+    boxes = db.query(Mailbox).filter(Mailbox.profile_id == p.id, Mailbox.enabled.is_(True)).all()
+    if not boxes:
+        return {"link": None, "mailboxes": 0, "errors": ["This profile has no mailbox. Add one in the profile's Mailboxes section."]}
+    settings = get_settings(db, user.id)
+    best, errors = None, []
+    for mb in boxes:
+        try:
+            for m in mail.messages(mb, settings, since, senders, links=True):
+                link = mail.extract_link(m, hosts)
+                if link and (not best or (m["received_at"] or since) > (best[1]["received_at"] or since)):
+                    best = (mb, m, link)
+                    break
+        except mail.MailError as exc:
+            mb.status, mb.last_error = "error", str(exc)
+            errors.append(f"{mb.address or mb.provider}: {exc}")
+        except Exception as exc:
+            errors.append(f"{mb.address or mb.provider}: {exc}")
+    db.commit()
+    if not best:
+        return {"link": None, "mailboxes": len(boxes), "errors": errors}
+    mb, m, link = best
+    return {"link": link, "mailbox": mb.address, "from": m["from"], "subject": m["subject"],
+            "received_at": m["received_at"].isoformat() if m["received_at"] else None, "errors": errors}
+
+
 # ---- keeping access alive -----------------------------------------------------------
 def _check_due() -> None:
     try:

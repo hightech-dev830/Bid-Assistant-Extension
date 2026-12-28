@@ -121,6 +121,20 @@ def create_profile(body: dict = Body(...), user: User = Depends(current_user), d
     return profile_out(p)
 
 
+@router.get("/profiles/{profile_id}/site-login")
+def site_login(profile_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The account Auto apply creates or signs in to on job sites that need one (Workday): the profile's email and
+    the password from Settings. For the extension only; the settings API never returns the password."""
+    p = own_profile(db, user, profile_id)
+    email = ((p.info or {}).get("email") or "").strip()
+    password = get_settings(db, user.id).get("site_password") or ""
+    if not email:
+        raise HTTPException(400, f"{p.name} has no email. Add it on the Profiles page.")
+    if not password:
+        raise HTTPException(400, "Add the job-site account password in Settings > Auto apply.")
+    return {"email": email, "password": password}
+
+
 @router.post("/profiles/{profile_id}/base-resume")
 def upload_resume(profile_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
     """Save the initial resume. It is stored as uploaded and attached to the DeepSeek chat; it is not parsed."""

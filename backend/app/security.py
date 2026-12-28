@@ -36,6 +36,9 @@ DEFAULT_SETTINGS = {
     "ms_client_id": "",
     # Auto apply presses Submit itself once every required field is filled (and checks for the success message).
     "auto_submit": True,
+    # The password Auto apply uses to create and sign in to accounts on job sites that need one (Workday), with
+    # the profile's email. One password for every site and profile. Never returned by GET /api/settings.
+    "site_password": "",
     # Proxy for the API calls and the Claude Code session (not for the DeepSeek web chat, which runs in the browser).
     "proxy_enabled": False,
     "proxy_url": "",                   # http://host:port or socks5://host:port
@@ -51,7 +54,7 @@ DEFAULT_SETTINGS = {
     "job_fetch_proxy_url": "",
     "job_fetch_proxy_mode": "all",
 }
-SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "deepseek_api_key", "proxy_password")
+SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "deepseek_api_key", "proxy_password", "site_password")
 
 
 def verify_password(password: str, hashed: str) -> bool:

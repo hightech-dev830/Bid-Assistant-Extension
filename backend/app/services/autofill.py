@@ -61,7 +61,13 @@ PROFILE_RULES = [
     (r"first name|given name", "first_name"), (r"last name|family name|surname", "last_name"),
     (r"preferred name", "first_name"),
     (r"full name|legal name|^name$|your name", lambda i: f"{i.get('first_name', '')} {i.get('last_name', '')}".strip()),
-    (r"\be ?mail\b", "email"), (r"\b(phone|mobile|telephone)\b", "phone"),
+    (r"\be ?mail\b", "email"),
+    # Phone parts on forms that split the number (Workday): device type, country code and extension come before
+    # the number itself, which would otherwise match them all.
+    (r"phone (device )?type|type of phone|phone kind|device type", lambda i: "Mobile"),
+    (r"country (phone |calling |dialing )?code|phone (country )?code|dialing code|calling code", lambda i: i.get("country") or "United States"),
+    (r"\bextension\b|\bext\b", lambda i: ""),
+    (r"\b(phone|mobile|telephone)\b", "phone"),
     (r"linkedin", "linkedin"), (r"github", "github"), (r"portfolio|website|personal site", "website"),
     (r"street|address line 1|^address$|mailing address", "address"),
     # The latest role on this job's resume: "Current job title", "Most recent employer", "Where have you most recently worked?"

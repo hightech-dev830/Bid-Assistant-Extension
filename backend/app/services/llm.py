@@ -412,7 +412,9 @@ Rules for common questions, unless a saved answer says otherwise:
 - Relocation, on-site or hybrid work: the saved answers. The candidate wants remote work: when asked to pick an office location, choose the remote option if there is one.
 - Confirming that they understand or accept something about the role (unpaid or volunteer, contract, schedule, an in-person period, background check, drug test): the positive option. Commitments to meetings, schedules or time zones: "Yes".
 - Hours per week or how much time they can commit: the most offered (full-time, 40+).
-- Non-compete, non-solicitation or similar agreements: "No".
+- Non-compete, non-solicitation or similar agreements, and whether they signed one with a former employer (patent, confidentiality, proprietary information): "No".
+- Sanctions, export control, denied or restricted party lists, debarment or government exclusion lists: the candidate is NOT on any of them. Pick the statement saying they are not listed and not owned or controlled by anyone listed. Never pick a statement that says they are listed.
+- Resident of a particular state (Massachusetts, Maryland, California...): from the candidate's location; "No" for any other state.
 - Current or most recent employer, job title or workplace ("Where have you most recently worked?"): the latest role on the resume (current_company and current_title in CANDIDATE).
 - "Do you have experience with ...?" as Yes/No: "Yes".
 - Years with a skill or tool: a whole number worked out from the resume dates of the roles that use it.

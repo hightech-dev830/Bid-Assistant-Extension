@@ -26,6 +26,8 @@ SCOPES = "offline_access User.Read Mail.Read"
 PROVIDERS = ("gmail", "outlook")
 # Senders whose emails carry application codes. Others can be passed by the caller.
 DEFAULT_SENDERS = ("greenhouse",)
+# Account emails with a link to press (Workday's "verify your account").
+LINK_SUBJECT = re.compile(r"verif|activat|confirm|validate|candidate account|your account|sign[- ]?up|welcome", re.I)
 CODE_SUBJECT = re.compile(r"security code|verification code|verify|confirmation code|one[- ]time|passcode|your code|access code|sign[- ]in code", re.I)
 
 
@@ -69,14 +71,15 @@ def _all_mail(conn: imaplib.IMAP4_SSL) -> str:
     return "INBOX"
 
 
-def _gmail_messages(mb: Mailbox, since: datetime, senders: tuple[str, ...]) -> list[dict]:
+def _gmail_messages(mb: Mailbox, since: datetime, senders: tuple[str, ...], links: bool = False) -> list[dict]:
     conn = _gmail_login(mb)
     try:
         conn.select(_all_mail(conn), readonly=True)
         days = max(1, (_now() - since).days + 1)
         who = " OR ".join(f"from:{s}" for s in senders)
         # in:anywhere: spam too, where a first code email from a new sender may land.
-        query = f'in:anywhere newer_than:{days}d ({who} OR subject:"security code" OR subject:"verification code")'
+        subjects = 'subject:verify OR subject:activate OR subject:confirm' if links else 'subject:"security code" OR subject:"verification code"'
+        query = f'in:anywhere newer_than:{days}d ({who} OR {subjects})'
         quoted = '"' + query.replace("\\", "\\\\").replace('"', '\\"') + '"'
         ok, data = conn.uid("SEARCH", "X-GM-RAW", quoted)
         uids = (data[0] or b"").split() if ok == "OK" else []
@@ -122,7 +125,7 @@ def _parse_rfc822(raw: bytes) -> dict:
     except Exception:
         received = None
     return {"from": parseaddr(_decode(msg.get("From", "")))[1].lower(), "subject": _decode(msg.get("Subject", "")),
-            "received_at": received, "text": html_text(rich) if rich else plain}
+            "received_at": received, "text": html_text(rich) if rich else plain, "html": rich}
 
 
 # ---- Outlook (Microsoft Graph) ----------------------------------------------------------
@@ -204,7 +207,8 @@ def _outlook_messages(mb: Mailbox, client_id: str, since: datetime) -> list[dict
         text = body.get("content", "")
         out.append({"from": ((m.get("from") or {}).get("emailAddress") or {}).get("address", "").lower(), "subject": m.get("subject") or "",
                     "received_at": datetime.fromisoformat(m["receivedDateTime"].replace("Z", "+00:00")),
-                    "text": html_text(text) if body.get("contentType") == "html" else text})
+                    "text": html_text(text) if body.get("contentType") == "html" else text,
+                    "html": text if body.get("contentType") == "html" else ""})
     return out
 
 
@@ -223,11 +227,12 @@ def check(mb: Mailbox, settings: dict) -> str:
     return me.get("mail") or me.get("userPrincipalName") or mb.address
 
 
-def messages(mb: Mailbox, settings: dict, since: datetime, senders: tuple[str, ...]) -> list[dict]:
-    """Code-like messages received after `since`, newest first."""
-    found = _gmail_messages(mb, since, senders) if mb.provider == "gmail" else _outlook_messages(mb, settings.get("ms_client_id", ""), since)
+def messages(mb: Mailbox, settings: dict, since: datetime, senders: tuple[str, ...], links: bool = False) -> list[dict]:
+    """Code-like messages (or, with `links`, account-verification messages) received after `since`, newest first."""
+    found = _gmail_messages(mb, since, senders, links) if mb.provider == "gmail" else _outlook_messages(mb, settings.get("ms_client_id", ""), since)
+    subject = LINK_SUBJECT if links else CODE_SUBJECT
     keep = [m for m in found if (not m["received_at"] or m["received_at"] >= since)
-            and (any(s in m["from"] for s in senders) or CODE_SUBJECT.search(m["subject"]))]
+            and (any(s in m["from"] for s in senders) or subject.search(m["subject"]))]
     return sorted(keep, key=lambda m: m["received_at"] or since, reverse=True)
 
 
@@ -272,3 +277,31 @@ def extract_code(subject: str, text: str) -> str | None:
             return t
     m = re.search(r"(?<![\d#])\d{6,8}(?!\d)", text or "")
     return m.group(0) if m else None
+
+
+_HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
+_URL = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
+_VERIFY_PATH = re.compile(r"verif|activat|confirm|validat|token=|/login\?.*(code|key)=", re.I)
+_NOT_VERIFY = re.compile(r"unsubscribe|privacy|terms|logo|\.(png|jpe?g|gif|svg)(\?|$)|help|support|preferences|facebook|twitter|linkedin\.com|instagram|youtube", re.I)
+
+
+def extract_link(message: dict, hosts: tuple[str, ...] = ()) -> str | None:
+    """The account-verification link in an email: a link whose address reads like verifying (verify, activate,
+    confirm, a token), preferring one on `hosts` (the site's own address). Without such a link, the email's only
+    link to the site itself (some sites send a bare "click here" link). None otherwise."""
+    found = [html.unescape(u) for u in _HREF.findall(message.get("html") or "")] + _URL.findall(message.get("text") or "")
+    urls = [u for u in dict.fromkeys(x.strip().rstrip(".,;") for x in found)
+            if u.lower().startswith(("http://", "https://")) and not _NOT_VERIFY.search(u)]
+
+    def host_of(url: str) -> str:
+        return re.sub(r"^https?://", "", url, flags=re.I).split("/")[0].split("?")[0].lower()
+
+    def on_site(url: str) -> bool:
+        h = host_of(url)
+        return any(x and (h == x.lower() or h.endswith("." + x.lower())) for x in hosts)
+
+    verify = [u for u in urls if _VERIFY_PATH.search(u)]
+    if verify:
+        return next((u for u in verify if on_site(u)), None) or next((u for u in verify if "workday" in host_of(u)), None) or verify[0]
+    site = list(dict.fromkeys(u for u in urls if on_site(u)))
+    return site[0] if len(site) == 1 else None
