@@ -169,6 +169,8 @@ async function profilesPage() {
       <div class="sec"><div id="ready"></div>
         <h2>Personal info</h2><p class="sub">Used in the resume header and to autofill forms.</p><div class="g">${field('Profile name', input('id="pName"', p.name))}${infoFields(PERSONAL)}</div></div>
       <div class="sec"><h2>Links</h2><p class="sub">Leave blank anything you don't want filled in.</p><div class="g">${infoFields(LINKS)}</div></div>
+      <div class="sec"><div class="sech"><div><h2>Mailboxes</h2><p class="sub">This person's email, read by Auto apply to pick up codes sites send during an application (such as Greenhouse's security code). Read only: nothing is sent, moved or deleted. Connect only accounts whose owner agreed.</p></div>
+        <span class="mbadd"><button class="btn soft sm" id="addGmail">${icon('plus')}Gmail</button><button class="btn soft sm" id="addOutlook">${icon('plus')}Outlook</button></span></div><div id="mailboxes"></div><div id="mailNew"></div></div>
       <div class="sec"><h2>Initial resume</h2><p class="sub">Goes to step 1 with your DeepSeek prompt: attached as it is to the DeepSeek chat, or sent as text to an API.</p>
         <div class="drop"><em>${icon('read')}</em><div><b id="resumeName"></b><span class="sub">Word or PDF</span></div><button class="btn soft" id="upload">Upload resume</button><input type="file" id="resumeFile" accept=".docx,.pdf" hidden></div></div>
       <div class="sec"><div class="sech"><div><h2>Resume template</h2><p class="sub">The look of the generated resume and cover letter. Applies to new bids.</p></div>
@@ -188,6 +190,7 @@ async function profilesPage() {
   };
   status(p);
   showTemplate(p);
+  mailboxSection(p);
   $('#tplRandom').onchange = guard(async (e) => {
     try {
       const saved = await api('PUT', `/api/profiles/${p.id}`, { resume_template_mode: e.target.checked ? 'random' : 'manual' });
@@ -220,6 +223,100 @@ async function profilesPage() {
     toast('The next bid starts a new DeepSeek chat');
   });
   $('#del').onclick = guard(async () => { if (!confirm(`Delete ${p.name} and its answers?`)) return; await api('DELETE', `/api/profiles/${p.id}`); ui.profile = null; await route(); });
+}
+
+// ---- profile mailboxes ---------------------------------------------------------
+const MAIL_NAME = { gmail: 'Gmail', outlook: 'Outlook' };
+const ago = (iso) => {
+  if (!iso) return 'never';
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
+};
+const mailState = (mb) => !mb.enabled ? '<span class="st">Off</span>' : mb.signin ? '<span class="st a">Waiting for sign-in</span>'
+  : mb.status === 'connected' ? '<span class="st ok2">Connected</span>' : mb.status === 'error' ? '<span class="st r">Needs attention</span>' : '<span class="st a">Not checked</span>';
+
+async function mailboxSection(p) {
+  const box = $('#mailboxes'), draw = async () => { if (box.isConnected) render(await api('GET', `/api/profiles/${p.id}/mailboxes`)); };
+  let timer = 0;
+  function render(list) {
+    clearTimeout(timer);
+    box.innerHTML = list.length ? list.map((mb) => `<div class="mb" data-id="${mb.id}">
+      <div class="mbh"><b>${esc(mb.address || MAIL_NAME[mb.provider])}</b><span class="tag">${MAIL_NAME[mb.provider]}</span>${mailState(mb)}
+        <span class="mbacts"><label class="tick sm"><input type="checkbox" data-act="use" ${mb.enabled ? 'checked' : ''}>Use</label>
+        <button class="btn line sm" data-act="check">Check</button>
+        ${mb.provider === 'gmail' ? '<button class="btn line sm" data-act="password">New app password</button>' : mb.signin ? '' : '<button class="btn line sm" data-act="connect">Sign in again</button>'}
+        <button class="btn danger sm" data-act="remove" title="Remove">${icon('trash')}</button></span></div>
+      <p class="sub">Checked ${ago(mb.last_checked_at)}${mb.last_code_at ? ` · last code ${ago(mb.last_code_at)}` : ''}</p>
+      ${mb.status === 'error' && mb.last_error && !mb.signin ? `<div class="msg r">${esc(mb.last_error)}</div>` : ''}
+      ${mb.signin ? `<div class="msg">Open <a href="${esc(safeUrl(mb.signin.verification_uri))}" target="_blank" rel="noreferrer">${esc(mb.signin.verification_uri)}</a>, enter this code and sign in with the Outlook account (the owner can do it on their own device):
+        <div class="code"><code>${esc(mb.signin.user_code)}</code><button class="btn line sm" data-act="copy" data-code="${esc(mb.signin.user_code)}">Copy</button></div>
+        <small>Waiting for the sign-in… The code works until ${esc(new Date(mb.signin.expires_at).toLocaleTimeString())}.</small></div>` : ''}</div>`).join('')
+      : '<p class="sub">No mailbox yet.</p>';
+    // An Outlook sign-in in progress: ask the backend every few seconds whether it is done.
+    const waiting = list.find((mb) => mb.signin);
+    if (waiting) {
+      timer = setTimeout(async () => {
+        if (!box.isConnected) return;
+        try { await api('POST', `/api/mailboxes/${waiting.id}/poll`); } catch (e) { toast(e.message, true); }
+        draw();
+      }, Math.max(5, waiting.signin.interval) * 1000);
+    }
+    $$('[data-act]', box).forEach((el) => {
+      const id = Number(el.closest('.mb').dataset.id), mb = list.find((x) => x.id === id);
+      const act = guard(async () => {
+        if (el.dataset.act === 'use') await api('PUT', `/api/mailboxes/${id}`, { enabled: el.checked });
+        if (el.dataset.act === 'check') {
+          el.disabled = true; el.textContent = 'Checking…';
+          const r = await api('POST', `/api/mailboxes/${id}/check`);
+          toast(r.status === 'connected' ? `${r.address} works` : r.last_error || 'Not connected yet', r.status === 'error');
+        }
+        if (el.dataset.act === 'password') {
+          const value = prompt(`New Gmail app password for ${mb.address}:`);
+          if (!value?.trim()) return;
+          await api('PUT', `/api/mailboxes/${id}`, { app_password: value.trim() });
+          toast('App password saved');
+        }
+        if (el.dataset.act === 'connect') await api('POST', `/api/mailboxes/${id}/connect`);
+        if (el.dataset.act === 'copy') { await navigator.clipboard.writeText(el.dataset.code); toast('Code copied'); return; }
+        if (el.dataset.act === 'remove') {
+          if (!confirm(`Remove ${mb.address || MAIL_NAME[mb.provider]} from this profile?`)) return;
+          await api('DELETE', `/api/mailboxes/${id}`);
+        }
+        await draw();
+      });
+      if (el.dataset.act === 'use') el.onchange = act; else el.onclick = act;
+    });
+  }
+
+  const form = $('#mailNew');
+  $('#addGmail').onclick = () => {
+    form.innerHTML = `<div class="mb new"><h3>Add a Gmail account</h3>
+      <p class="sub">Gmail needs an <b>app password</b>, not the account password: turn on 2-Step Verification in the Google Account, open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">myaccount.google.com/apppasswords</a>, create one named "Bid Assistant" and paste the 16 letters here. It is checked before it is saved.</p>
+      <div class="g">${field('Gmail address', input('id="gmAddr" placeholder="name@gmail.com"', '', 'email'), 6)}${field('App password', input('id="gmPass" autocomplete="new-password" placeholder="abcd efgh ijkl mnop"', '', 'password'), 6)}</div>
+      <div class="acts"><button class="btn sm" id="gmSave">Connect Gmail</button><button class="btn line sm" id="gmCancel">Cancel</button></div></div>`;
+    $('#gmCancel').onclick = () => { form.innerHTML = ''; };
+    $('#gmSave').onclick = guard(async () => {
+      const btn = $('#gmSave');
+      btn.disabled = true; btn.textContent = 'Checking…';
+      try {
+        const mb = await api('POST', `/api/profiles/${p.id}/mailboxes`, { provider: 'gmail', address: $('#gmAddr').value.trim(), app_password: $('#gmPass').value });
+        form.innerHTML = '';
+        toast(`${mb.address} connected`);
+        await draw();
+      } finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Connect Gmail'; } }
+    });
+  };
+  $('#addOutlook').onclick = guard(async () => {
+    const s = await api('GET', '/api/settings');
+    if (!s.ms_client_id) {
+      form.innerHTML = `<div class="msg">Outlook needs your Microsoft app ID once: add it in <a href="#settings">Settings → Mailboxes</a> (the steps are there), then press + Outlook again.</div>`;
+      return;
+    }
+    form.innerHTML = '';
+    await api('POST', `/api/profiles/${p.id}/mailboxes`, { provider: 'outlook' });
+    await draw();
+  });
+  await draw();
 }
 
 // ---- resume templates ---------------------------------------------------------
@@ -428,6 +525,15 @@ async function settingsPage() {
     <div class="set"><div><h2>Autofill answers</h2><p class="sub">Picks the right choice in each dropdown and answers the questions your saved answers do not cover, from your saved answers, the resume and the job. A light, fast model is enough: Haiku by default.</p></div><div class="g" id="aiFill"></div></div>
     <div class="set"><div><h2>Auto apply</h2><p class="sub">After the resume is made, Auto apply opens the application, uploads the resume first, fills every field and checks that nothing required is empty (3 tries). With Submit on, it then submits and waits for the success message; anything it cannot finish is handed to you with a notification.</p></div><div class="g">
       <label class="tick s12"><input type="checkbox" class="sw" id="autoSubmit" ${s.auto_submit !== false ? 'checked' : ''}>Submit the application by itself once every required field is filled</label></div></div>
+    <div class="set"><div><h2>Mailboxes</h2><p class="sub">Each profile's Gmail or Outlook accounts are added on the Profiles page. Gmail needs nothing here. Outlook mail is read through Microsoft Graph with your own free app registration, made once for every profile.</p></div><div class="g">
+      ${field('Microsoft app (client) ID', input('id="msClientId" autocomplete="off" placeholder="00000000-0000-0000-0000-000000000000"', s.ms_client_id), 12, 'Only for Outlook mailboxes. Press Save settings after pasting it.')}
+      <details class="howto s12"${s.ms_client_id ? '' : ' open'}><summary>How to get the Microsoft app ID (5 minutes, once)</summary><ol>
+        <li>Open <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noreferrer">Microsoft Entra → App registrations</a> and press <b>New registration</b>.</li>
+        <li>Name it "Bid Assistant", choose <b>Accounts in any organizational directory and personal Microsoft accounts</b>, leave Redirect URI empty and press Register.</li>
+        <li>Under <b>Authentication</b>, set <b>Allow public client flows</b> to Yes and save.</li>
+        <li>Under <b>API permissions</b>, add Microsoft Graph → Delegated permissions → <b>Mail.Read</b>.</li>
+        <li>Copy the <b>Application (client) ID</b> from Overview into the box above.</li></ol></details>
+      <div class="s12 mbcheck"><button class="btn soft" id="mailCheckAll">Check every mailbox now</button><span class="sub" id="mailSummary"></span></div></div></div>
     <div class="set"><div><h2>Proxy</h2><p class="sub">Sends the API calls (Claude, OpenAI, DeepSeek) and Claude Code sessions through a proxy. The DeepSeek chat runs in your browser and does not use it.</p></div><div class="g">
       <label class="tick s12"><input type="checkbox" class="sw" id="proxyOn" ${s.proxy_enabled ? 'checked' : ''}>Use a proxy for AI API calls</label>
       ${field('Proxy address', input('id="proxyUrl" autocomplete="off" placeholder="http://host:port or socks5://host:port"', s.proxy_url), 12)}
@@ -520,12 +626,21 @@ async function settingsPage() {
     Object.assign(s, await api('PUT', '/api/settings', { save_dir: $('#save_dir').value.trim(), ...proxyValues(),
       draft_provider: draft, ...(draft === 'deepseek_web' ? { deepseek_max_edits: Math.max(1, Number($('#dsEdits').value) || 6) } : { draft_model: $('#draftModel').value }),
       claude_provider: final, [PROVIDERS[final][1]]: $('#finalModel').value, ...(final === 'api' ? { claude_effort: $('#effort').value } : {}),
-      autofill_provider: fill, autofill_model: $('#fillModel').value, auto_submit: $('#autoSubmit').checked,
+      autofill_provider: fill, autofill_model: $('#fillModel').value, auto_submit: $('#autoSubmit').checked, ms_client_id: $('#msClientId').value.trim(),
       job_fetch_minutes: Math.max(5, Number($('#jobMinutes').value) || 60),
       job_fetch_per_company: Math.max(1, Math.round(Number($('#jobPerCompany').value)) || 5),
       job_fetch_proxy_url: $('#jobProxyUrl').value.trim(), job_fetch_proxy_mode: $('#jobProxyMode').value }));
     toast('Settings saved');
     drawAi();
+  });
+  const mailSummary = (list) => {
+    const used = list.filter((m) => m.enabled), bad = used.filter((m) => m.status !== 'connected');
+    $('#mailSummary').textContent = !list.length ? 'No mailboxes yet.' : `${used.length} in use${bad.length ? `, ${bad.length} need attention: ${bad.map((m) => `${m.address || MAIL_NAME[m.provider]} (${m.profile_name})`).join(', ')}` : ', all connected'}.`;
+  };
+  api('GET', '/api/mailboxes').then(mailSummary, () => {});
+  $('#mailCheckAll').onclick = guard(async (e) => {
+    e.target.disabled = true;
+    try { mailSummary(await api('POST', '/api/mailboxes/check-all')); } finally { e.target.disabled = false; }
   });
   $('#dbSave').onclick = guard(async () => { if (!confirm('Reconnect the backend to this database? You will need to log in again.')) return; const r = await saveDb(); if (!r.db_ok) throw new Error(r.db_error); logout(); });
 }

@@ -537,6 +537,30 @@
     return 'clicked';
   }
 
+  // Types an emailed code into the page: one code box, or a row of one-character boxes. 'entered' | 'none'.
+  async function enterCode(code) {
+    const isCode = (el) => el.autocomplete === 'one-time-code' || CODE.test(`${labelOf(el)} ${el.placeholder || ''} ${el.name || ''} ${el.id || ''} ${el.getAttribute('aria-label') || ''}`);
+    const boxes = controls().filter((el) => el.tagName === 'INPUT' && !['checkbox', 'radio', 'file'].includes(el.type));
+    const single = boxes.filter((el) => el.maxLength === 1);
+    const row = single.filter((el) => el.parentElement && single.filter((x) => x.closest('form, fieldset, [role="group"], div') === el.closest('form, fieldset, [role="group"], div')).length >= 4);
+    if (row.length >= Math.min(code.length, 4)) {
+      for (const [i, el] of row.slice(0, code.length).entries()) {
+        el.focus();
+        setValue(el, code[i]);
+        el.dispatchEvent(new KeyboardEvent('keyup', { key: code[i], bubbles: true }));
+        await sleep(60);
+      }
+      return 'entered';
+    }
+    const el = boxes.find(isCode);
+    if (!el) return 'none';
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    el.focus();
+    setValue(el, code);
+    await sleep(100);
+    return el.value === code ? 'entered' : 'none';
+  }
+
   // While fields are read or filled, nothing may submit the form: a click that lands on a submit button, or an
   // Enter key in a text box (the browser then submits the form), is stopped here before the page sees it.
   // Only the Submit step (submitForm) runs without this lock.
@@ -553,5 +577,6 @@
   for (const type of ['submit', 'click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup']) addEventListener(type, block, true);
   const withLock = async (fn) => { locked++; try { return await fn(); } finally { setTimeout(() => { locked--; }, 500); } };
 
-  globalThis.__bidAssist = { scan, fill: (v) => withLock(() => fill(v)), options: (i) => withLock(() => options(i)), status, openForm, submitForm };
+  globalThis.__bidAssist = { scan, fill: (v) => withLock(() => fill(v)), options: (i) => withLock(() => options(i)), status, openForm, submitForm,
+    enterCode: (c) => withLock(() => enterCode(c)) };
 })();

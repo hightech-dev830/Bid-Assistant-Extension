@@ -589,7 +589,8 @@
     const first = (k) => (all.find((x) => x[k]) || {})[k] || '';
     return { form: all.some((x) => x.fields >= 3 && x.submit), success: first('success'), check: first('check'),
       errors: all.flatMap((x) => x.errors), invalid: all.reduce((n, x) => n + x.invalid, 0), busy: all.some((x) => x.busy),
-      submitFrame: all.some((x) => x.submit) ? all.find((x) => x.submit).frameId : null };
+      submitFrame: all.some((x) => x.submit) ? all.find((x) => x.submit).frameId : null,
+      checkFrame: all.some((x) => x.check) ? all.find((x) => x.check).frameId : null };
   }
   async function scanAll() {
     const frames = (await send({ type: 'frames.scan' })).filter((f) => Array.isArray(f.result));
@@ -723,8 +724,61 @@
     note('ok', `Application submitted. ${text}`);
     return `Application submitted: ${app.job.title} at ${app.job.company}.`;
   }
+  // An emailed code (Greenhouse's security code): read from the profile's mailboxes (Profiles > Mailboxes), typed in
+  // and sent. Up to 3 codes; returns the result, or null when it has to be left to the person.
+  let submitAt = 0;
+  async function emailCode(app) {
+    const tried = new Set();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      step('submit', `Waiting for the code email in ${attempt > 1 ? 'the mailbox again' : "the profile's mailbox"}`);
+      let found = null;
+      for (const end = Date.now() + 3 * 60000; Date.now() < end && !found; ) {
+        await checkpoint();
+        const r = await api('POST', '/api/mailboxes/code', { profile_id: app.profile_id, since: (submitAt || Date.now() - 10 * 60000) - 60000 });
+        if (!r.mailboxes && !r.code) { note('warn', r.errors[0] || 'This profile has no mailbox.'); return null; }
+        if (r.code && !tried.has(r.code)) found = r;
+        else if (r.errors.length >= r.mailboxes) { note('warn', `The mailbox could not be read: ${r.errors[0]}`); return null; }
+        else await sleep(5000);
+        const st = await pageStatus();
+        if (st.success) return submitted(app, st.success);
+        if (st.check !== 'code') return null; // the page moved on
+      }
+      if (!found) { note('warn', 'No code email came within 3 minutes.'); return null; }
+      tried.add(found.code);
+      step('submit', `Entering the code from ${found.mailbox}`);
+      let st = await pageStatus();
+      const r = ((await call('enterCode', [found.code], st.checkFrame ?? undefined)).find((x) => x && x.result === 'entered') || {}).result;
+      if (r !== 'entered') { note('warn', `The code ${found.code} came by email but no box for it was found. Enter it yourself.`); return null; }
+      await sleep(500);
+      st = await pageStatus();
+      if (st.success) return submitted(app, st.success);
+      if (st.submitFrame !== null) {
+        submitAt = Date.now();
+        await call('submitForm', [], st.submitFrame);
+      }
+      for (const end = Date.now() + 30000; Date.now() < end;) {
+        await sleep(1000);
+        st = await pageStatus();
+        if (st.success) return submitted(app, st.success);
+        if (st.check !== 'code' && !st.busy) break;
+      }
+      if (st.check !== 'code') return null; // something else now: the caller reads the page again
+      step('submit', 'The code was not taken');
+    }
+    return null;
+  }
+
   // A CAPTCHA window or an emailed code: the person does it; the run waits up to 10 minutes for the success message.
   async function waitForYou(app, check) {
+    if (check === 'code' && !app.mailTried) {
+      app.mailTried = true; // once per run: after that the person enters the code
+      const done = await emailCode(app).catch((e) => { if (e instanceof NeedsYou || e instanceof Stopped) throw e; note('warn', e.message); return null; });
+      if (done) return done;
+      const st = await pageStatus();
+      if (st.success) return submitted(app, st.success);
+      if (!st.check) return submitApplication(app, 2);
+      check = st.check;
+    }
     const what = check === 'captcha' ? 'Complete the security check on the page' : 'Enter the code the site sent to your email';
     step('submit', `${what}, then press Submit if it is still there. Waiting for you.`);
     note('warn', `${what}. Bid Assistant waits and notes the application once it goes through.`);
@@ -747,6 +801,7 @@
       if (st.submitFrame === null) throw new NeedsYou('No Submit button was found on this page. Check the form and submit it yourself.');
       step('submit', attempt > 1 ? `Try ${attempt} of 3` : 'Pressing Submit');
       await saveRun({ appId: app.id, profileId: app.profile_id, phase: 'submit', tries: attempt, submit: true });
+      submitAt = Date.now();
       const r = ((await call('submitForm', [], st.submitFrame))[0] || {}).result;
       if (r !== 'clicked') {
         step('check', 'The Submit button is not ready yet');
