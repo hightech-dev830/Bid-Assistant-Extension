@@ -55,6 +55,20 @@ Choose a profile at the top of Job links (kept in this browser). Then:
 - Applied counts the extension's applications too: status filled, applied, interview, offer or rejected,
   matched to the company by name. Marks made here are stored in `job_link_marks`.
 
+## Profiles and questions
+
+**Profiles** edits each profile the extension applies with: personal info and links (used on resumes and
+forms), the initial resume, the resume template (or a random one per application) and the DeepSeek and Claude
+prompts. Text changes wait for **Save**; the resume and template save at once. Profiles can be created,
+exported and imported as JSON, and deleted while they have no applications.
+
+**Questions** shows every form question with one answer column per profile (or one profile with the profile
+filter). Choices save on click and typed answers when you leave the field. A profile without the question can
+get it with **Add for …**; the copy button gives the other profiles that answer where they have none. Questions
+can be added to chosen profiles, renamed or retyped for every profile, or deleted (autofill then asks again).
+The backend routes are in `backend/app/routers/admin.py` (`/api/admin/...`); profile edits use the extension's
+own `/api/profiles` routes.
+
 ## Layout
 
 ```

@@ -8,6 +8,8 @@ const NAV: { to: string; label: string; icon: IconName }[] = [
   { to: '/jobs', label: 'Job links', icon: 'link' },
   { to: '/applications', label: 'Applications', icon: 'send' },
   { to: '/runs', label: 'Fetch runs', icon: 'refresh' },
+  { to: '/profiles', label: 'Profiles', icon: 'user' },
+  { to: '/questions', label: 'Questions', icon: 'help' },
 ];
 
 export function Layout() {
