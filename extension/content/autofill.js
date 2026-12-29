@@ -291,10 +291,13 @@
     return el.tagName === 'INPUT' ? '' : clean(el.textContent);
   }
   const EMPTY = /^(no (options|results|matches)|loading|searching|type to search|start typing|nothing found)/i;
+  // A choice already made in another field, shown as a pill: Workday marks its pills role="option" too
+  // ("United States of America (+1)" under Country Phone Code). Not a choice of the list being read.
+  const picked = (o) => !!o.closest('[data-automation-id="selectedItemList"], [data-automation-id="selectedItem"], [class*="multi-value" i], [class*="multiValue"]');
   function optionEls(el) {
     const id = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
     const list = id && document.getElementById(id);
-    const opts = list ? [...list.querySelectorAll('[role="option"]')] : [...document.querySelectorAll('[role="option"], [class*="option" i][id*="option" i]')].filter(visible);
+    const opts = list ? [...list.querySelectorAll('[role="option"]')] : [...document.querySelectorAll('[role="option"], [class*="option" i][id*="option" i]')].filter((o) => visible(o) && !picked(o));
     return opts.filter((o) => clean(o.textContent) && !EMPTY.test(clean(o.textContent)) && o.getAttribute('aria-disabled') !== 'true');
   }
   const isOpen = (el) => el.getAttribute('aria-expanded') === 'true' || optionEls(el).length > 0;
@@ -322,6 +325,7 @@
     if (!item || item.type !== 'combobox') return { options: [] };
     if (item.wdPrompt) return { options: [], search: true }; // choices come from searching (workday.js)
     const el = item.els[0];
+    if (optionEls(el).length && el.getAttribute('aria-expanded') !== 'true') await closeList(el); // a list another field left open
     await openList(el);
     let found = [];
     for (let i = 0; i < 6 && !found.length; i++) { found = optionEls(el).map((o) => clean(o.textContent)); if (!found.length) await sleep(150); }
@@ -439,9 +443,12 @@
     const dt = new DataTransfer();
     dt.items.add(new File([bytes], file.filename, { type: file.mime }));
     el.files = dt.files;
+    // Checked before the events: a site may read the file and empty its box at once, so the same file can be
+    // picked again (Workday does). The file was attached all the same.
+    const attached = el.files.length === 1;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return el.files.length === 1;
+    return attached;
   }
 
   // Some forms (JazzHR) show only small links, "Attach resume or Paste resume", and keep the file box hidden, or
@@ -482,6 +489,8 @@
       try {
         if (v.file) ok = attachFile(el, v.file);
         else if (item.wdPrompt && globalThis.__bidWorkday) ok = await globalThis.__bidWorkday.prompt(el, Array.isArray(v.value) ? v.value[0] : String(v.value));
+        // Workday's "Select One" buttons: picked and checked by workday.js (the button must show the choice).
+        else if (item.type === 'combobox' && globalThis.__bidWorkday && el.matches('button[aria-haspopup="listbox"]')) ok = await globalThis.__bidWorkday.select(el, v.value, v.label || labelOf(el));
         else if (item.type === 'text' || item.type === 'textarea') ok = await fillText(el, String(v.value));
         else if (item.type === 'select') {
           const opts = [...el.options];

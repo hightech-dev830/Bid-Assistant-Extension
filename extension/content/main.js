@@ -992,13 +992,13 @@
     }
     return st;
   }
-  // Waits up to 10 minutes for the person to get the page past `what`.
+  // Waits up to 30 minutes for the person to get the page past `what`.
   async function wdWaitForYou(app, what, past) {
     step('open', `${what} Waiting for you.`);
     note('warn', what);
     send({ type: 'notify', title: 'Bid Assistant needs you', message: `${what} ${app.job.title} at ${app.job.company}`, focus: true });
-    const st = await wdWait(past, 10 * 60000);
-    if (!past(st)) throw new NeedsYou(`${what} Nothing changed within 10 minutes.`);
+    const st = await wdWait(past, 30 * 60000);
+    if (!past(st)) throw new NeedsYou(`${what} Nothing changed within 30 minutes.`);
     return st;
   }
   // The newest verification link emailed to the profile's mailboxes since the account was made, opened in a
@@ -1016,10 +1016,38 @@
         note('warn', `The verification link did not open: ${(v && v.error) || 'the page did not load'}`);
         return false;
       }
-      if (!r.mailboxes) { note('warn', r.errors[0] || 'This profile has no mailbox.'); return false; }
+      if (!r.mailboxes) { note('warn', r.errors[0] || 'This profile has no mailbox.'); return 'no-mailbox'; }
       if (r.errors.length >= r.mailboxes) { note('warn', `The mailbox could not be read: ${r.errors[0]}`); return false; }
     }
     note('warn', 'No verification email from Workday within 3 minutes.');
+    return false;
+  }
+  // The resume made for this job into Workday's "Autofill with Resume" step, then a wait for "Successfully
+  // Uploaded". Only errors that appear after the upload count: the step's own instructions are on the page from
+  // the start. 3 tries; then the run goes on without it (the step is optional) and says so.
+  async function wdUploadResume(app, st) {
+    let file;
+    try { file = await api('GET', `/api/applications/${app.id}/files/resume_pdf`); } catch { file = await api('GET', `/api/applications/${app.id}/files/resume_docx`); }
+    let problem = '';
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await checkpoint();
+      step('form', `Uploading the resume${attempt > 1 ? ` (try ${attempt} of 3)` : ''}: Workday fills in what it reads from it`);
+      const now = await wdState();
+      if (now.uploaded) return true;
+      const before = new Set(now.errors || st.errors || []);
+      if (!(await wd('wdUpload', [file])) && !(await wdState()).uploaded) { problem = 'the file box did not take the file'; await sleep(2000); continue; }
+      const up = await wdWait((s) => !!s.uploaded || s.errors.some((e) => !before.has(e)), 40000);
+      if (up.uploaded) {
+        step('form', `Uploaded ${file.filename}. Workday is reading it.`);
+        await sleep(3000);
+        return true;
+      }
+      const fresh = up.errors.filter((e) => !before.has(e));
+      problem = fresh.length ? fresh.join('; ') : 'no "Successfully Uploaded" within 40 seconds';
+      if (!fresh.length) break; // attached but not confirmed: a second copy would only be a duplicate
+      note('warn', `Resume upload, try ${attempt} of 3: ${problem}`);
+    }
+    note('warn', `The resume upload did not go through (${problem}). Going on without it: Workday's steps are filled from your answers instead.`);
     return false;
   }
   // One Workday step: its own fixes ("How did you hear about us?", phone digits), every field, the required ones
@@ -1042,147 +1070,251 @@
   const NO_ACCOUNT = /no account|account (does not|doesn't) exist|not (been )?registered|could not find an account/i;
   const BAD_LOGIN = /wrong|incorrect|invalid|does not match|locked/i;
 
+  // The requirements a Workday site lists under "Password Requirements" that `pw` does not meet.
+  function passwordMisses(pw, rules) {
+    const tests = [[/numeric|number|digit/i, /\d/], [/upper ?case|capital/i, /[A-Z]/], [/lower ?case/i, /[a-z]/], [/alphabetic|letter/i, /[a-z]/i], [/special|symbol/i, /[^A-Za-z0-9]/]];
+    return rules.filter((rule) => {
+      const min = rule.match(/(?:minimum|at least|min\.?)\D{0,12}(\d+)/i);
+      if (min) return pw.length < Number(min[1]);
+      const t = tests.find(([re]) => re.test(rule));
+      return t ? !t[1].test(pw) : false;
+    });
+  }
+  // Asks in the panel for the job-site account password (saved to Settings > Auto apply, used for every new
+  // Workday account) and waits until it is saved. `why`: shown when the saved one does not fit this site.
+  async function askSitePassword(app, why = '') {
+    const box = document.createElement('div');
+    box.className = 'note ask';
+    box.appendChild(document.createElement('b')).textContent = why ? 'This site does not accept the saved password' : 'Workday needs an account password';
+    box.appendChild(document.createElement('p')).textContent = why
+      || 'Workday makes you create an account on each company site. This password is saved in Settings > Auto apply and used with the profile\'s email for every new account.';
+    const row = box.appendChild(document.createElement('div')), lab = row.appendChild(document.createElement('label')), pw = row.appendChild(document.createElement('input'));
+    lab.textContent = 'Job-site account password';
+    pw.type = 'password'; pw.id = 'sitePw'; pw.autocomplete = 'new-password'; lab.htmlFor = pw.id;
+    const go = box.appendChild(document.createElement('button'));
+    go.className = 'btn';
+    go.textContent = 'Save and continue';
+    $('notes').appendChild(box);
+    step('open', 'Waiting for the job-site account password in the panel');
+    send({ type: 'notify', title: 'Bid Assistant needs you', message: `Enter the job-site account password in the panel: ${app.job.title} at ${app.job.company}`, focus: true });
+    let saved = false;
+    go.onclick = async () => {
+      const value = pw.value;
+      if (!value) return pw.focus();
+      go.disabled = true;
+      try { await api('PUT', '/api/settings', { site_password: value }); saved = true; box.remove(); } catch (e) { note('err', e.message); go.disabled = false; }
+    };
+    pw.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+    pw.focus();
+    try {
+      for (const end = Date.now() + 10 * 60000; !saved; await sleep(300)) {
+        await checkpoint();
+        if (Date.now() > end) throw new NeedsYou('No password was entered within 10 minutes. Add it in Settings > Auto apply, then press Auto apply again.');
+      }
+    } finally { if (!saved) box.remove(); }
+  }
+
+  // Every problem is fixed and tried again, 3 times (fields are answered again by AI). After that the run asks you
+  // and keeps watching: once the page moves on, fixed by you or by itself, it carries on until the application is
+  // submitted. One exception: Submit is never pressed twice without an error from Workday in between, since a
+  // second press could send the application twice.
+  class HelpNeeded extends Error { constructor(message, items, key) { super(message); this.items = items; this.key = key; } }
   async function workdayFlow(app, submit, acct = {}) {
     acct = { ...acct };
     const tries = {};
-    const again = (key, max, message, items = []) => { tries[key] = (tries[key] || 0) + 1; if (tries[key] > max) throw new NeedsYou(message, items); return tries[key]; };
+    const again = (key, max, message, items = []) => { tries[key] = (tries[key] || 0) + 1; if (tries[key] > max) throw new HelpNeeded(message, items, key); return tries[key]; };
+    const pageKey = (s) => `${s.stage}:${s.step || ''}`;
+    // Asks you (panel and notification) and waits up to 30 minutes for the page to move on, then goes on.
+    const helpAndWait = async (message, items, from, key) => {
+      note('warn', `${message} Fix it on the page (then press Save and Continue, or the button it needs): Auto apply carries on by itself.`, items);
+      step(runState.steps.find((x) => x.state === 'active')?.id || 'fill', 'Waiting for you. Auto apply carries on once the page moves on.');
+      send({ type: 'notify', title: 'Bid Assistant needs you', message: `${message} ${app.job.title} at ${app.job.company}`.slice(0, 250), focus: true });
+      const st = await wdWait((s) => s.stage !== 'loading' && pageKey(s) !== from, 30 * 60000);
+      if (st.stage === 'loading' || pageKey(st) === from) throw new NeedsYou(`${message} Nothing changed within 30 minutes.`, items);
+      if (key) tries[key] = 0;
+      note('ok', 'The page moved on. Auto apply carries on.');
+    };
     const save = () => saveRun({ appId: app.id, profileId: app.profile_id, phase: 'workday', submit, wd: acct });
     let login = null;
-    const creds = async () => login || (login = await api('GET', `/api/profiles/${app.profile_id}/site-login`));
+    const creds = async () => {
+      if (login) return login;
+      try {
+        login = await api('GET', `/api/profiles/${app.profile_id}/site-login`);
+      } catch (e) {
+        if (!/job-site account password/i.test(e.message)) throw e;
+        await askSitePassword(app);
+        login = await api('GET', `/api/profiles/${app.profile_id}/site-login`);
+      }
+      return login;
+    };
+    const askPassword = async (why) => { await askSitePassword(app, why); login = null; return creds(); };
     const goSignIn = async () => { await wd('wdOpen', ['signIn']); await wdWait((s) => s.stage !== 'createAccount', 10000); };
     step('open', 'Workday: opening the application');
     try {
-      let idle = 0;
-      for (const end = Date.now() + 45 * 60000; Date.now() < end;) {
+      let idle = 0, lastKey = '', lastError = '';
+      for (const end = Date.now() + 3 * 3600000; Date.now() < end;) {
         await checkpoint();
-        const st = await wdState();
-        if (st.stage === 'done') return submitted(app, st.done);
-        if (st.stage === 'loading') {
-          if (++idle > 40) throw new NeedsYou('This Workday page was not recognized. Open the application yourself, then press Auto apply again.');
-          await sleep(1000);
-          continue;
-        }
-        idle = 0;
-
-        if (st.stage === 'job') {
-          // Counted in the saved run: Apply may load a new page.
-          acct.applied = (acct.applied || 0) + 1;
-          if (acct.applied > 2) throw new NeedsYou('Apply did not open the application. Press Apply yourself, then Auto apply again.');
-          step('open', 'Pressing Apply');
-          await save();
-          await wd('wdOpen', ['apply']);
-          await wdWait((s) => s.stage !== 'job', 15000);
-          continue;
-        }
-
-        if (st.stage === 'start') {
-          again('start', 2, 'The "Autofill with Resume" choice did not open. Choose it yourself, then Auto apply again.');
-          step('open', st.autofill ? 'Choosing "Autofill with Resume"' : 'Choosing "Apply Manually"');
-          await save();
-          await wd('wdOpen', [st.autofill ? 'autofill' : 'manual']);
-          await wdWait((s) => s.stage !== 'start', 15000);
-          continue;
-        }
-
-        if (st.stage === 'createAccount') {
-          if (acct.created || st.errors.some((e) => ACCOUNT_EXISTS.test(e))) { // this site already has the account
-            acct.created = true;
+        let st = { stage: 'loading', errors: [] };
+        try {
+          st = await wdState();
+          if (st.stage === 'done') return await submitted(app, st.done);
+          if (st.stage === 'loading') {
+            if (++idle <= 30) { await sleep(1000); continue; }
+            // A page that never draws: loaded again (the run carries on after the reload), 3 times.
+            idle = 0;
+            acct.reloads = (acct.reloads || 0) + 1;
+            if (acct.reloads > 3) { acct.reloads = 0; throw new HelpNeeded('This Workday page did not load after 3 reloads. Open the application.', []); }
+            note('warn', `The Workday page did not load. Reloading it (try ${acct.reloads} of 3).`);
             await save();
-            again('toSignIn', 2, 'Workday keeps showing Create Account for an account that exists. Sign in yourself, then press Auto apply again.');
-            step('open', 'The account exists: going to Sign In');
-            await goSignIn();
+            location.reload();
+            await sleep(15000);
             continue;
           }
-          again('create', 2, 'The Workday account could not be created. Create it yourself, then press Auto apply again.');
-          const c = await creds();
-          step('open', `Creating the Workday account for ${c.email}`);
-          acct.createdAt = Date.now();
-          await save();
-          const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: true }]);
-          if (r !== 'pressed') throw new NeedsYou(`The Create Account form could not be filled (${r}). Create the account yourself, then press Auto apply again.`);
-          await sleep(1500);
-          const after = await wdWait((s) => s.stage !== 'createAccount' || s.errors.length > 0, 20000);
-          if (after.stage === 'createAccount' && after.errors.length && !after.errors.some((e) => ACCOUNT_EXISTS.test(e))) {
-            throw new NeedsYou('Workday did not accept the new account:', after.errors);
-          }
-          if (after.stage !== 'createAccount') { acct.created = true; await save(); }
-          continue;
-        }
+          idle = 0;
+          lastKey = st.stage + ':' + (st.step || '');
 
-        if (st.stage === 'signIn') {
-          const needsVerify = st.verify || st.errors.some((e) => NOT_VERIFIED.test(e));
-          if (needsVerify && !acct.verifyTried) {
-            acct.verifyTried = true;
+          if (st.stage === 'job') {
+            acct.applied = (acct.applied || 0) + 1; // counted in the saved run: Apply may load a new page
+            if (acct.applied > 3) { acct.applied = 0; throw new HelpNeeded('Apply did not open the application after 3 tries. Press Apply.', []); }
+            step('open', `Pressing Apply${acct.applied > 1 ? ` (try ${acct.applied} of 3)` : ''}`);
             await save();
-            if (!(await wdVerify(app, acct))) {
-              await wdWaitForYou(app, 'Open the email Workday sent, press its verification link, then press Sign In on this page.',
-                (s) => !['signIn', 'createAccount', 'loading'].includes(s.stage));
+            await wd('wdOpen', ['apply']);
+            await wdWait((s) => s.stage !== 'job', 15000);
+            continue;
+          }
+
+          if (st.stage === 'start') {
+            const n = again('start', 3, 'The "Autofill with Resume" choice did not open after 3 tries. Choose it yourself, then Auto apply again.');
+            step('open', `${st.autofill ? 'Choosing "Autofill with Resume"' : 'Choosing "Apply Manually"'}${n > 1 ? ` (try ${n} of 3)` : ''}`);
+            await save();
+            await wd('wdOpen', [st.autofill ? 'autofill' : 'manual']);
+            await wdWait((s) => s.stage !== 'start', 15000);
+            continue;
+          }
+
+          if (st.stage === 'createAccount') {
+            if (acct.created || st.errors.some((e) => ACCOUNT_EXISTS.test(e))) { // this site already has the account
+              acct.created = true;
+              await save();
+              again('toSignIn', 3, 'Workday keeps showing Create Account for an account that exists. Sign in yourself, then press Auto apply again.');
+              step('open', 'The account exists: going to Sign In');
+              await goSignIn();
               continue;
             }
-          } else if (st.errors.some((e) => NO_ACCOUNT.test(e)) && !acct.created) {
-            again('toCreate', 1, 'Workday says there is no account for this email and the Create Account page did not open. Create it yourself, then press Auto apply again.');
-            step('open', 'No account yet: going to Create Account');
-            await wd('wdOpen', ['create']);
-            await wdWait((s) => s.stage !== 'signIn', 10000);
+            let c = await creds();
+            // Checked against the site's own list before Create Account is pressed.
+            for (let misses = passwordMisses(c.password, st.rules || []); misses.length; misses = passwordMisses(c.password, st.rules || [])) {
+              again('password', 3, 'The password still does not meet this site\'s requirements after 3 tries:', misses);
+              c = await askPassword(`This site needs: ${misses.join('; ')}. Enter a password that has ${misses.length === 1 ? 'it' : 'them'}. It replaces the saved one for new accounts; accounts already made keep their old password.`);
+            }
+            const n = again('create', 3, 'The Workday account could not be created after 3 tries. Create it yourself, then press Auto apply again:', st.errors);
+            step('open', `Creating the Workday account for ${c.email}${n > 1 ? ` (try ${n} of 3)` : ''}`);
+            acct.createdAt = acct.createdAt || Date.now();
+            await save();
+            const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: true }]);
+            if (r !== 'pressed') { note('warn', `Create Account, try ${n} of 3: the form could not be filled (${r || 'no answer from the page'}).`); await sleep(2000); continue; }
+            await sleep(1500);
+            const after = await wdWait((s) => s.stage !== 'createAccount' || s.errors.length > 0, 20000);
+            if (after.stage !== 'createAccount') { acct.created = true; await save(); continue; }
+            const errs = after.errors.filter((e) => !ACCOUNT_EXISTS.test(e));
+            if (errs.some((e) => /password/i.test(e))) { c = await askPassword(`Workday did not accept the password: ${errs.join('; ')}`); continue; }
+            if (errs.length) note('warn', `Create Account, try ${n} of 3: ${errs.join('; ')}`);
             continue;
-          } else if (tries.signIn && st.errors.some((e) => BAD_LOGIN.test(e) && !NOT_VERIFIED.test(e))) {
-            throw new NeedsYou('Workday did not accept the email and password from Settings. Sign in yourself, then press Auto apply again:', st.errors);
           }
-          again('signIn', 3, 'Signing in to Workday did not work after 3 tries. Sign in yourself, then press Auto apply again.', st.errors);
-          const c = await creds();
-          step('open', `Signing in to Workday as ${c.email}`);
-          await save();
-          const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: false }]);
-          if (r !== 'pressed') throw new NeedsYou(`The Sign In form could not be filled (${r}). Sign in yourself, then press Auto apply again.`);
-          await sleep(1500);
-          await wdWait((s) => s.stage !== 'signIn' || s.errors.length > 0, 20000);
-          continue;
-        }
 
-        // A step of the application.
-        const name = st.step || 'this step';
-        if (/review/i.test(st.step) || /^submit$/i.test(st.next)) {
-          step('check', '', 'done');
-          if (!submit) {
-            note('ok', 'Every Workday step is filled. Review the application, then press Submit yourself.');
-            return 'Workday application filled: review it and submit it yourself.';
+          if (st.stage === 'signIn') {
+            const needsVerify = st.verify || st.errors.some((e) => NOT_VERIFIED.test(e));
+            if (needsVerify && (acct.verifyTries || 0) < 3 && !acct.verifiedAt) {
+              acct.verifyTries = (acct.verifyTries || 0) + 1;
+              await save();
+              const v = await wdVerify(app, acct);
+              if (v === true) { acct.verifiedAt = Date.now(); await save(); }
+              else if (v === 'no-mailbox' || acct.verifyTries >= 3) {
+                await wdWaitForYou(app, 'Open the email Workday sent, press its verification link, then press Sign In on this page.',
+                  (s) => !['signIn', 'createAccount', 'loading'].includes(s.stage));
+                continue;
+              }
+              // No link yet: sign in anyway (some sites let you in); asking again if Workday still says verify.
+            } else if (st.errors.some((e) => NO_ACCOUNT.test(e)) && !acct.created) {
+              again('toCreate', 3, 'Workday says there is no account for this email and the Create Account page did not open. Create it yourself, then press Auto apply again.');
+              step('open', 'No account yet: going to Create Account');
+              await wd('wdOpen', ['create']);
+              await wdWait((s) => s.stage !== 'signIn', 10000);
+              continue;
+            }
+            const n = again('signIn', 3, 'Signing in to Workday did not work after 3 tries. Sign in yourself, then press Auto apply again:', st.errors);
+            const c = await creds();
+            step('open', `Signing in to Workday as ${c.email}${n > 1 ? ` (try ${n} of 3)` : ''}`);
+            await save();
+            const r = await wd('wdAccount', [{ email: c.email, password: c.password, create: false }]);
+            if (r !== 'pressed') { note('warn', `Sign In, try ${n} of 3: the form could not be filled (${r || 'no answer from the page'}).`); await sleep(2000); continue; }
+            await sleep(1500);
+            const after = await wdWait((s) => s.stage !== 'signIn' || s.errors.length > 0, 20000);
+            if (after.stage === 'signIn' && after.errors.length) note('warn', `Sign In, try ${n} of 3: ${after.errors.join('; ')}`);
+            continue;
           }
-          // Never pressed twice: after a reload the application may already have gone in.
-          if (acct.submitAt) throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
-          step('submit', 'Pressing Submit');
-          acct.submitAt = Date.now();
-          await save();
-          const r = await wd('wdNext', [{ submit: true }]);
-          if (r !== 'clicked') throw new NeedsYou(`The Submit button is ${r === 'disabled' ? 'not ready' : 'not there'}. Check the application and submit it yourself.`);
-          await sleep(1500);
-          const after = await wdWait((s) => s.stage === 'done' || s.errors.length > 0, 30000);
-          if (after.stage === 'done') return submitted(app, after.done);
-          if (after.errors.length) throw new NeedsYou('Workday did not take the application. Fix these and submit it yourself:', after.errors);
-          throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
-        }
 
-        const n = again('step:' + name, 3, `Workday's "${name}" step did not go through after 3 tries. Fix these, then continue yourself:`, st.errors);
-        await save();
-        if (st.upload && !st.uploaded) {
-          step('form', 'Uploading the resume: Workday fills in what it reads from it');
-          let file;
-          try { file = await api('GET', `/api/applications/${app.id}/files/resume_pdf`); } catch { file = await api('GET', `/api/applications/${app.id}/files/resume_docx`); }
-          if (!(await wd('wdUpload', [file]))) throw new NeedsYou('The resume could not be attached. Upload it yourself, then press Auto apply again.');
-          const up = await wdWait((s) => !!s.uploaded || s.errors.length > 0, 40000);
-          if (!up.uploaded) throw new NeedsYou('Workday did not take the resume:', up.errors.length ? up.errors : ['No "Successfully Uploaded" after 40 seconds.']);
-          await sleep(2500); // Workday reads the resume
+          // A step of the application.
+          const name = st.step || 'this step';
+          if (/review/i.test(st.step) || /^submit$/i.test(st.next)) {
+            step('check', '', 'done');
+            if (!submit) {
+              note('ok', 'Every Workday step is filled. Review the application, then press Submit yourself.');
+              return 'Workday application filled: review it and submit it yourself.';
+            }
+            // Pressed again only after Workday answered with errors (then it did not go in).
+            if (acct.submitAt && !acct.submitErrors) {
+              const later = await wdWait((s) => s.stage === 'done' || s.errors.length > 0, 60000);
+              if (later.stage === 'done') return await submitted(app, later.done);
+              if (!later.errors.length) throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
+              acct.submitErrors = true;
+            }
+            const n = again('submit', 3, 'Workday did not take the application after 3 tries:', st.errors);
+            if (acct.submitErrors) {
+              step('check', `Workday asked for changes: ${st.errors.slice(0, 2).join('; ')}. Answering again (try ${n} of 3)`);
+              await wdFillStep(app, true);
+            }
+            step('submit', `Pressing Submit${n > 1 ? ` (try ${n} of 3)` : ''}`);
+            acct.submitAt = Date.now();
+            acct.submitErrors = false;
+            await save();
+            const r = await wd('wdNext', [{ submit: true }]);
+            if (r !== 'clicked') { acct.submitAt = 0; await save(); note('warn', `Submit, try ${n} of 3: the button is ${r === 'disabled' ? 'not ready yet' : 'not there'}.`); await sleep(3000); continue; }
+            await sleep(1500);
+            const after = await wdWait((s) => s.stage === 'done' || s.errors.length > 0 || (s.stage === 'step' && s.step !== st.step), 45000);
+            if (after.stage === 'done') return await submitted(app, after.done);
+            if (after.errors.length || after.stage === 'step') { acct.submitErrors = true; await save(); continue; } // sent back to fix something
+            throw new NeedsYou('Submit was pressed but no confirmation was found. Check the page to see whether it went through.');
+          }
+
+          const why = st.errors.length ? st.errors : lastError ? [lastError] : ['Workday stayed on this step.'];
+          const n = again('step:' + name, 3, `Workday's "${name}" step did not go through after 3 tries.`, why);
+          await save();
+          if (st.upload && !st.uploaded) await wdUploadResume(app, st);
+          step('fill', `Workday: ${name}${n > 1 ? ` (try ${n} of 3: ${st.errors.slice(0, 2).join('; ') || 'answering again'})` : ''}`);
+          const left = await wdFillStep(app, n > 1);
+          const missed = await wd('wdFailures') || [];
+          if (missed.length) note('warn', `"${name}": these dropdowns did not take an answer${n > 1 ? ` (try ${n} of 3)` : ''}:`, missed.map((f) => `${f.label.slice(0, 60)}: wanted ${f.wanted.join(' / ')}; the list had ${f.options.length ? f.options.slice(0, 8).join(', ') : 'no choices'}`));
+          if (left.length) lastError = `Still empty: ${left.map((f) => (f.label || f.type).slice(0, 50)).join('; ')}`;
+          step('fill', `Workday: ${name}: Save and Continue`);
+          const r = await wd('wdNext', [{ submit: false }]);
+          if (r === 'disabled' || r === 'none' || !r) { await sleep(2000); continue; }
+          if (r === 'submit') continue; // the last page: handled as the Review step
+          await sleep(1500);
+          await wdWait((s) => s.stage !== 'step' || s.step !== st.step || s.errors.length > 0, 20000);
+        } catch (e) {
+          if (e instanceof Stopped || e instanceof NeedsYou) throw e;
+          if (e instanceof HelpNeeded) { await helpAndWait(e.message, e.items, pageKey(st), e.key); continue; }
+          // Anything else (the page changed under a call, the AI or the backend did not answer): tried again.
+          const key = 'error:' + lastKey;
+          lastError = e.message;
+          tries[key] = (tries[key] || 0) + 1;
+          if (tries[key] > 3) { await helpAndWait(`Auto apply hit the same problem 3 times: ${e.message}.`, [], pageKey(st), key); continue; }
+          note('warn', `${e.message}. Trying again (${tries[key]} of 3).`);
+          await sleep(3000);
         }
-        step('fill', `Workday: ${name}${n > 1 ? ` (try ${n} of 3)` : ''}`);
-        const left = await wdFillStep(app, n > 1);
-        if (left.length && n >= 3) throw new NeedsYou(`${left.length} required field${left.length === 1 ? '' : 's'} on "${name}" could not be filled. Fill ${left.length === 1 ? 'it' : 'them'} in and continue yourself:`, left.map((f) => (f.label || f.type).slice(0, 80)));
-        step('fill', `Workday: ${name}: Save and Continue`);
-        const r = await wd('wdNext', [{ submit: false }]);
-        if (r === 'disabled' || r === 'none') { await sleep(1500); continue; }
-        if (r === 'submit') continue; // the last page: handled as the Review step
-        await sleep(1500);
-        await wdWait((s) => s.stage !== 'step' || s.step !== st.step || s.errors.length > 0, 20000);
       }
-      throw new NeedsYou('The Workday application took more than 45 minutes. Check the page and finish it yourself.');
+      throw new NeedsYou('The Workday application took more than 3 hours. Check the page and finish it yourself.');
     } finally {
       send({ type: 'real.detach' }).catch(() => {});
     }
@@ -1207,10 +1339,16 @@
       }
       appId = found.application.id;
     }
-    if (isWorkday() && (await wdState()).stage === 'step') { // this Workday step only; you press Save and Continue
+    const wdSt = isWorkday() ? await wdState() : null;
+    if (wdSt && wdSt.stage === 'step') { // this Workday step only; you press Save and Continue
       const app = await api('GET', `/api/applications/${appId}`);
       step('form', `Using the resume and cover letter for ${app.job.title} at ${app.job.company}`);
       try {
+        if (wdSt.upload && !wdSt.uploaded) {
+          await wdUploadResume(app, wdSt);
+          note('ok', 'The resume is uploaded. Press Continue: Workday fills the next steps from it.');
+          return 'Resume uploaded to Workday.';
+        }
         const left = await wdFillStep(app, false);
         step('check', '', left.length ? 'fail' : 'done');
         if (left.length) throw new NeedsYou(`${left.length} required field${left.length === 1 ? '' : 's'} could not be filled:`, left.map((f) => (f.label || f.type).slice(0, 80)));
