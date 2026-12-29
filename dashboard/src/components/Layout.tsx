@@ -7,6 +7,7 @@ const NAV: { to: string; label: string; icon: IconName }[] = [
   { to: '/', label: 'Overview', icon: 'grid' },
   { to: '/jobs', label: 'Job links', icon: 'link' },
   { to: '/applications', label: 'Applications', icon: 'send' },
+  { to: '/generate', label: 'Generate resume', icon: 'sparkle' },
   { to: '/runs', label: 'Fetch runs', icon: 'refresh' },
   { to: '/profiles', label: 'Profiles', icon: 'user' },
   { to: '/questions', label: 'Questions', icon: 'help' },

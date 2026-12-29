@@ -6,6 +6,15 @@ function toBlob(b64: string, mime: string) {
   return new Blob([bytes], { type: mime });
 }
 
+/** Shows the application's resume folder in File Explorer (on the computer running the backend), resume selected. */
+export async function openFolder(id: number) {
+  try {
+    await trackerApi.openFolder(id);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : 'The folder could not be opened.');
+  }
+}
+
 /** Opens a PDF in a new tab, downloads anything else. The tab opens at once so the browser does not block it. */
 export async function openFile(id: number, kind: string) {
   const pdf = kind.endsWith('_pdf');

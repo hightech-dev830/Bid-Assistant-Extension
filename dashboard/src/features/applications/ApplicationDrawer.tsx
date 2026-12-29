@@ -6,7 +6,7 @@ import { Icon } from '../../components/Icon';
 import { ErrorBox, Spinner, Tag } from '../../components/ui';
 import { dateTime, label, timeAgo } from '../../lib/format';
 import { FILE_LABEL, GROUP_CLASS, GROUP_LABEL, STATUS_LABEL } from './constants';
-import { openFile } from './files';
+import { openFile, openFolder } from './files';
 import { ScreenshotPreview } from './Screenshot';
 
 function eventText(e: TrackedApplicationDetail['events'][number]): string {
@@ -95,6 +95,12 @@ export function ApplicationDrawer({ id, onClose, onViewScreenshot }: { id: numbe
                     <span>{FILE_LABEL[k]}</span>
                   </button>
                 ))}
+                {app.output_dir && (
+                  <button className="file-btn" onClick={() => openFolder(app.id)} title={app.output_dir}>
+                    <Icon name="folder" size={16} />
+                    <span>Open folder</span>
+                  </button>
+                )}
               </div>
             )}
             <dl className="facts">

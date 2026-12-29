@@ -102,4 +102,6 @@ export const trackerApi = {
   update: (id: number, change: { status?: AppStatus; notes?: string }) => api<unknown>('PUT', `/api/applications/${id}`, { body: change }),
   /** A generated file (resume or cover letter) as base64. */
   file: (id: number, kind: string) => api<{ filename: string; mime: string; b64: string }>('GET', `/api/applications/${id}/files/${kind}`),
+  /** Opens the resume pack folder in File Explorer on the computer the backend runs on. */
+  openFolder: (id: number) => api<{ path: string }>('POST', `/api/applications/${id}/open-folder`),
 };

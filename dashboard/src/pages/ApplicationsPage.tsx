@@ -8,7 +8,7 @@ import { Icon } from '../components/Icon';
 import { Empty, ErrorBox, Pagination, Spinner, Tag } from '../components/ui';
 import { ApplicationDrawer, StatusSelect } from '../features/applications/ApplicationDrawer';
 import { APP_SORTS, FILE_LABEL, GROUP_LABEL } from '../features/applications/constants';
-import { openFile } from '../features/applications/files';
+import { openFile, openFolder } from '../features/applications/files';
 import { ScreenshotThumb, ScreenshotViewer } from '../features/applications/Screenshot';
 import { DAYS_OPTIONS } from '../features/jobLinks/constants';
 import { shortDate, timeAgo } from '../lib/format';
@@ -126,7 +126,7 @@ export function ApplicationsPage() {
               <table className="table jobs apps">
                 <thead>
                   <tr>
-                    <th className="col-thumb">Job page</th><th>Job</th><th>Profile</th><th>Status</th><th>Sent</th><th>Resume sent</th><th className="col-actions">Link</th>
+                    <th className="col-thumb">Job page</th><th>Job</th><th>Profile</th><th>Status</th><th>Sent</th><th>Resume sent</th><th className="col-actions">Open</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -167,6 +167,11 @@ export function ApplicationsPage() {
                         </div>
                       </td>
                       <td className="col-actions" onClick={(e) => e.stopPropagation()}>
+                        {a.files.length > 0 && (
+                          <button className="icon-btn" onClick={() => openFolder(a.id)} title="Open the resume folder" aria-label={`Open the resume folder for ${a.job.title}`}>
+                            <Icon name="folder" />
+                          </button>
+                        )}
                         <a className="icon-btn" href={a.job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${a.job.title}`}>
                           <Icon name="external" />
                         </a>

@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 
 from .db import init_db
-from .routers import admin, applications, captcha, core, job_links, mailboxes, tracker
+from .routers import admin, applications, captcha, core, generator, job_links, mailboxes, tracker
 
 app = FastAPI(title="Bid Assistant API")
 app.add_middleware(
@@ -20,6 +20,7 @@ app.include_router(applications.router)
 app.include_router(job_links.router)
 app.include_router(tracker.router)
 app.include_router(admin.router)
+app.include_router(generator.router)
 app.include_router(mailboxes.router)
 app.include_router(captcha.router)
 

@@ -69,6 +69,16 @@ can be added to chosen profiles, renamed or retyped for every profile, or delete
 The backend routes are in `backend/app/routers/admin.py` (`/api/admin/...`); profile edits use the extension's
 own `/api/profiles` routes.
 
+## Generate resume
+
+**Generate resume** makes a resume and cover letter for any job without opening an application: choose the
+profile and template, enter the job title (and company, optional) and paste the description. It runs the same two
+AI steps and templates as the extension (when step 1 is set to the DeepSeek web chat, which only the extension
+can drive, the step 2 model writes the first draft too) and takes a minute or a few. The page shows each step,
+then a PDF preview of both documents with **.docx** downloads; the files are also saved in
+`<save folder>/<profile>/<date>_<company>_<title>`. Earlier ones stay listed under *Generated*; **Edit and redo**
+puts a job back in the form. Backend: `backend/app/routers/generator.py` (`/api/generator/...`, table `generated_docs`).
+
 ## Layout
 
 ```
