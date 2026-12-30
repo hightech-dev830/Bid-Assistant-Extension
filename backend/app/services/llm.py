@@ -34,7 +34,7 @@ RESUME_SHAPE = """{"headline": "one line, up to 110 characters",
  "experience": [{"title": "", "company": "", "location": "", "start_date": "Jan 2020", "end_date": "Dec 2022 or Present", "bullets": ["..."]}],
  "education": [{"degree": "", "field": "", "school": "", "dates": ""}],
  "certifications": []%s}"""
-COVER_FIELD = ',\n "cover_letter": "plain text, 3-4 short paragraphs, greeting first, ends with the person\'s name"'
+COVER_FIELD = ',\n "cover_letter": "plain text, 3-4 short paragraphs, greeting first, signed with the candidate\'s name exactly as given; no placeholders in brackets such as [Your Name] or [Company Name]"'
 
 # Appended to the user's prompts: the app reads these keys to build the Word and PDF files.
 OUTPUT_FORMAT = "\n\nReply with ONE JSON object in this shape and nothing else:\n"
@@ -352,7 +352,11 @@ def tailor(profile, job_text: str, draft: dict, settings: dict, checkpoint) -> t
     `checkpoint` is called after each AI reply for pause/stop."""
     system = claude_prompt(profile)
     first = clean(draft)
-    base = (f"RESUME JSON (first draft):\n<resume>\n{json.dumps(draft, ensure_ascii=False, indent=1)}\n</resume>\n\n"
+    info = profile.info or {}
+    name = f"{info.get('first_name') or ''} {info.get('last_name') or ''}".strip()
+    signer = (f"CANDIDATE NAME (sign the cover letter with it): {name}\n\n" if name
+              else "The candidate's name is not known: end the cover letter with the sign-off line only.\n\n")
+    base = (signer + f"RESUME JSON (first draft):\n<resume>\n{json.dumps(draft, ensure_ascii=False, indent=1)}\n</resume>\n\n"
             f"JOB DESCRIPTION:\n<job>\n{job_text}\n</job>")
     user, problem = base, ""
     for _ in range(3):

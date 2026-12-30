@@ -50,6 +50,66 @@ def problems(profile) -> list[str]:
     return out
 
 
+# Placeholders AI models leave in letters: [Your Name], {Company Name}, <Hiring Manager's Name>.
+_HOLDER = re.compile(r"\[([^\[\]\n]{2,60})\]|\{\{?([^{}\n]{2,60}?)\}?\}|<([^<>\n]{2,60})>")
+_HOLDER_WORDS = re.compile(r"\b(your|my|candidate|applicant|name|company|organi[sz]ation|employer|position|role|job|title|"
+                           r"hiring|manager|recruiter|recipient|date|address|phone|email|e-mail|linkedin|city|state|"
+                           r"location|website|portfolio|platform|source|team|department|contact|signature)\b", re.I)
+
+
+def fill_placeholders(text: str, info: dict | None = None, job: dict | None = None) -> str:
+    """Puts the real name, company and contact details in place of placeholders such as [Your Name]. A placeholder
+    with no value to put in is removed, and so is a line left empty by that (a sign-off with no name keeps its
+    "Best regards," line)."""
+    info, job = info or {}, job or {}
+    name = f"{info.get('first_name') or ''} {info.get('last_name') or ''}".strip()
+    place = ", ".join(x for x in (info.get("city"), info.get("state")) if x)
+
+    def value(inner: str) -> str:
+        k = inner.lower()
+        if not _HOLDER_WORDS.search(k):
+            return None  # brackets that are not a placeholder stay as they are
+        if re.search(r"hiring|recruiter|recipient|manager", k):
+            return "Hiring Manager"
+        if re.search(r"company|organi[sz]ation|employer", k):
+            return job.get("company") or ""
+        if re.search(r"position|role|job|title", k):
+            return job.get("title") or ""
+        if re.search(r"e-?mail", k):
+            return info.get("email") or ""
+        if "phone" in k:
+            return info.get("phone") or ""
+        if re.search(r"platform|source|job board", k):
+            return "LinkedIn"
+        if "website" in k or "portfolio" in k:
+            return info.get("website") or ""
+        if "linkedin" in k:
+            return info.get("linkedin") or ""
+        if re.search(r"address|city|state|location", k):
+            return place
+        if "name" in k or "signature" in k:
+            return name
+        return ""
+
+    def swap(m):
+        inner = next(g for g in m.groups() if g is not None)
+        v = value(inner.strip())
+        return m.group(0) if v is None else v
+
+    lines = []
+    for line in (text or "").splitlines():
+        new = _HOLDER.sub(swap, line)
+        if new != line:
+            new = re.sub(r"[ \t]{2,}", " ", new)
+            new = re.sub(r"\s+([,.;:!?])", r"\1", new).strip()
+            new = re.sub(r"^[,;:|\-–—\s]+|[;|\-–—\s]+$", "", new)
+            if not re.search(r"\w", new):
+                continue
+            new = re.sub(r"^(Dear|Hello|Hi)\s*,", "Dear Hiring Manager,", new)
+        lines.append(new)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
 def squash(text) -> str:
     """Letters and digits only."""
     return re.sub(r"[^a-z0-9]", "", str(text or "").lower())

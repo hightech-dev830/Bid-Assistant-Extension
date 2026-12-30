@@ -9,7 +9,7 @@ from ..db import session_factory
 from ..models import Application, ApplicationEvent
 from ..security import get_settings
 from . import docgen, llm, templates
-from .resume_utils import problems, squash
+from .resume_utils import fill_placeholders, problems, squash
 
 
 class Stopped(Exception):
@@ -78,6 +78,7 @@ def _run(app_id: int, ctl: Control) -> None:
             app.stage = "writing"
             db.commit()
             resume, cover = llm.tailor(profile, job_text(app.job), app.draft_json, settings, ctl.checkpoint)
+            cover = fill_placeholders(cover, profile.info, job_dict(app.job))
             ctl.checkpoint()
             notes = []
             if any(squash(j["company"]) == squash(app.job.company) for j in resume["experience"]):

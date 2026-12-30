@@ -144,6 +144,13 @@ class _Writer:
             p.alignment = align
         return p
 
+    def keep(self, p):
+        """Keep a heading or entry line on the same page as the line after it. Not inside a table cell: there Word
+        keeps the whole row with what follows, and a two-column resume taller than a page jumps to page 2, leaving
+        page 1 empty under the name."""
+        if not self.in_cell:
+            p.paragraph_format.keep_with_next = True
+
     def run(self, p, text, *, bold=False, italic=False, size=None, color=None, head=False, caps=False, small=False):
         r = p.add_run(str(text))
         r.bold, r.italic = bold, italic
@@ -169,7 +176,7 @@ class _Writer:
         fmt = p.paragraph_format
         fmt.space_before = Pt(0 if self.first_heading and self.in_cell else t["gap"])
         fmt.space_after = Pt(4)
-        fmt.keep_with_next = True
+        self.keep(p)
         self.first_heading = False
         case = t["heading_case"]
         label = title.upper() if case == "upper" else title.title() if case == "title" else title.title()
@@ -202,12 +209,12 @@ class _Writer:
         p = self.para()
         if first:
             p.paragraph_format.space_before = Pt(5)
-        p.paragraph_format.keep_with_next = True
+        self.keep(p)
         if self.side:  # narrow column: one item per line
             self.run(p, left, bold=first, italic=not first, color=None if first else self.muted)
             if right:
                 q = self.para()
-                q.paragraph_format.keep_with_next = True
+                self.keep(q)
                 self.run(q, right, color=self.muted, size=self.t["size"] - 1)
             return
         self.run(p, left, bold=first, italic=not first, color=None if first else self.muted)

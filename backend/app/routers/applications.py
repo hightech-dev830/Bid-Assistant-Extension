@@ -18,7 +18,7 @@ from ..security import current_user, get_settings
 from ..services import docgen, llm, pipeline
 from ..services.job_links import sync_extension
 from ..services.autofill import match_fields
-from ..services.resume_utils import clean, extract_json, problems
+from ..services.resume_utils import clean, extract_json, fill_placeholders, problems
 from ..services.text import norm
 from .core import own_profile
 
@@ -311,7 +311,7 @@ def autofill_match(app_id: int, body: dict = Body(...), user: User = Depends(cur
     ai = lambda questions, candidate, saved: llm.answer_form(  # noqa: E731
         candidate, saved, a.resume_json or {}, job, questions, settings)
     result = match_fields(db, a.profile, body.get("fields") or [], (a.resume_json or {}).get("experience") or [],
-                          ai=ai, cover_letter=a.cover_letter or "")
+                          ai=ai, cover_letter=fill_placeholders(a.cover_letter or "", a.profile.info, pipeline.job_dict(a.job)))
     available = set((a.files or {}).keys())
     result["values"] = {k: v for k, v in result["values"].items() if "file" not in v or v["file"] in available}
     return result
