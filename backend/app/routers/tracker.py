@@ -2,20 +2,24 @@
 the job page screenshot (thumbnail and full), CSV export, and per-profile results.
 
 Status changes and notes go through PUT /api/applications/{id} (routers/applications.py), which keeps
-the status history and the job links' bid status in step."""
+the status history and the job links' bid status in step. Applications sent without the extension can be added
+here by hand (mode "external")."""
 import csv
 import io
 from collections import Counter, OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session, joinedload
 
 from ..db import get_db
-from ..models import Application, ApplicationEvent, Profile, User, now
+from ..models import Application, ApplicationEvent, Job, Profile, User, now
 from ..security import current_user
+from ..services.job_links import sync_extension
+from ..services.resume_utils import squash
+from .core import own_profile
 
 router = APIRouter(prefix="/api/tracker")
 
@@ -26,6 +30,9 @@ GROUP = {"started": "in_progress", "generating": "in_progress", "stopped": "in_p
          "interview": "interview", "offer": "offer", "rejected": "rejected"}
 GROUPS = ["in_progress", "applied", "interview", "offer", "rejected"]
 SENT = {"applied", "interview", "offer", "rejected"}  # groups of applications that were sent
+INTERVIEWED = {"interview", "offer"}  # statuses that mean the application got an interview
+EXTERNAL = "external"  # mode of an application added by hand: sent without the extension
+GROUP_SENT_STATUSES = {s for s, g in GROUP.items() if g in SENT}
 FOLLOW_UP_DAYS = 7  # an application sent this long ago with no answer is due a follow-up
 SORTS = ("newest", "sent", "waiting", "company")
 THUMB_WIDTH = 480
@@ -45,15 +52,19 @@ def _load(db: Session, user: User) -> list[tuple[Application, dict]]:
     """Every application of the user with the facts the list needs, newest first."""
     apps = db.query(Application).options(joinedload(Application.job), joinedload(Application.profile)) \
         .filter(Application.user_id == user.id).order_by(Application.id.desc()).all()
-    first_fill, last_status = {}, {}
+    first_fill, last_status, interview_at = {}, {}, {}
     if apps:
-        for app_id, kind, created in db.query(ApplicationEvent.application_id, ApplicationEvent.type, ApplicationEvent.created_at) \
+        for app_id, kind, detail, created in db.query(ApplicationEvent.application_id, ApplicationEvent.type,
+                                                      ApplicationEvent.detail, ApplicationEvent.created_at) \
                 .filter(ApplicationEvent.application_id.in_([a.id for a in apps]), ApplicationEvent.type.in_(("autofill", "status"))):
             created = _aware(created)
             if kind == "autofill":
                 first_fill[app_id] = min(first_fill.get(app_id, created), created)
             else:
                 last_status[app_id] = max(last_status.get(app_id, created), created)
+                # The first move to interview (or straight to an offer): kept when the status moves on to rejected.
+                if (detail or {}).get("to") in INTERVIEWED:
+                    interview_at[app_id] = min(interview_at.get(app_id, created), created)
     today = now()
     out = []
     for a in apps:
@@ -64,7 +75,10 @@ def _load(db: Session, user: User) -> list[tuple[Application, dict]]:
         last = max(filter(None, (sent_at, last_status.get(a.id), _aware(a.created_at))))
         waiting = (today - last).days if group == "applied" else None
         shot = (a.files or {}).get("jd_screenshot")
+        interviewed = a.status in INTERVIEWED or a.id in interview_at
         out.append((a, {
+            "interviewed": interviewed,
+            "interview_at": interview_at.get(a.id) or (_aware(a.updated_at) if interviewed else None),
             "group": group, "sent_at": sent_at, "last_activity_at": last, "waiting_days": waiting,
             "follow_up": waiting is not None and waiting >= FOLLOW_UP_DAYS,
             "has_screenshot": bool(shot) and Path(shot).is_file(),
@@ -78,12 +92,13 @@ def _item(a: Application, f: dict) -> dict:
         "id": a.id, "status": a.status, "group": f["group"], "stage": a.stage, "error": a.error, "mode": a.mode,
         "profile_id": a.profile_id, "profile_name": a.profile.name if a.profile else "",
         "job": {"id": j.id, "url": j.url, "title": j.title, "company": j.company, "location": j.location,
-                "salary": j.salary, "is_remote": j.is_remote, "source": j.source},
+                "salary": j.salary, "is_remote": j.is_remote, "source": j.source, "platform": platform(j.source)},
         "resume_name": a.resume_name, "resume_template": a.resume_template, "notes": a.notes,
         "autofill_total": a.autofill_total, "autofill_filled": a.autofill_filled,
         "files": sorted(k for k, p in (a.files or {}).items() if p and Path(p).is_file()),
         "has_screenshot": f["has_screenshot"], "created_at": _iso(_aware(a.created_at)), "sent_at": _iso(f["sent_at"]),
         "last_activity_at": _iso(f["last_activity_at"]), "waiting_days": f["waiting_days"], "follow_up": f["follow_up"],
+        "interviewed": f["interviewed"], "interview_at": _iso(f["interview_at"]),
     }
 
 
@@ -157,6 +172,164 @@ def get_application(app_id: int, user: User = Depends(current_user), db: Session
         events=[{"type": e.type, "detail": e.detail or {}, "created_at": _iso(_aware(e.created_at))} for e in events],
     )
     return out
+
+
+# ---- applications added by hand ----------------------------------------------------
+MANUAL_STATUSES = ("applied", "interview", "offer", "rejected")
+JOB_FIELDS = {"title": 300, "company": 300, "location": 300, "salary": 300, "source": 80}
+
+
+def _parse_when(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The applied date is not a valid date.")
+    when = _aware(when)
+    if when > now() + timedelta(days=1):
+        raise HTTPException(400, "The applied date is in the future.")
+    return min(when, now())  # today at noon, entered in the morning: now
+
+
+def _job_fields(body: dict) -> dict:
+    out = {k: str(body.get(k) or "").strip()[:n] for k, n in JOB_FIELDS.items() if k in body}
+    if "url" in body:
+        out["url"] = str(body.get("url") or "").strip()
+        if out["url"] and not out["url"].lower().startswith(("http://", "https://")):
+            raise HTTPException(400, "The job link must start with http:// or https://")
+    if "description" in body:
+        out["description"] = str(body.get("description") or "").strip()
+    return out
+
+
+def _same_company(db: Session, user: User, profile_id: int, company: str, skip: int = 0) -> list[Application]:
+    key = squash(company)
+    if not key:
+        return []
+    rows = db.query(Application).join(Job).filter(Application.user_id == user.id, Application.profile_id == profile_id,
+                                                  Application.id != skip, Application.status.in_(list(GROUP_SENT_STATUSES)))
+    return [a for a in rows if squash(a.job.company) == key]
+
+
+
+def _sync(db: Session, user: User) -> None:
+    try:  # the job links' bid status follows; a failure there must not lose the application
+        sync_extension(db, user.id)
+    except Exception:
+        db.rollback()
+
+
+@router.post("/applications")
+def add_application(body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """An application sent without the extension. body: {profile_id, title, company, url?, source?, location?, salary?,
+    description?, status?, applied_at? (ISO), notes?, force?}. Without force, another application of the same
+    profile to the same company is refused with 409 (one application per company and profile)."""
+    profile = own_profile(db, user, int(body.get("profile_id") or 0))
+    fields = _job_fields(body)
+    if not fields.get("title") or not fields.get("company"):
+        raise HTTPException(400, "Enter the job title and the company.")
+    status = body.get("status") or "applied"
+    if status not in MANUAL_STATUSES:
+        raise HTTPException(400, "Unknown status.")
+    if not body.get("force"):
+        same = _same_company(db, user, profile.id, fields["company"])
+        if same:
+            a = same[0]
+            when = (_aware(a.applied_at) or _aware(a.created_at)).date().isoformat()
+            raise HTTPException(409, f"{profile.name} already applied to {a.job.company}: {a.job.title} ({when}).")
+    url = fields.pop("url", "")
+    # A link already known (fetched or applied with the extension) keeps its job; its empty fields are filled in.
+    job = db.query(Job).filter(Job.user_id == user.id, Job.url == url).first() if url else None
+    if job:
+        for k, v in fields.items():
+            if v and not getattr(job, k):
+                setattr(job, k, v)
+    else:
+        job = Job(user_id=user.id, url=url, **{"source": "", "location": "", "salary": "", "description": "", **fields})
+        db.add(job)
+        db.flush()
+    applied_at = _parse_when(body.get("applied_at")) or now()
+    a = Application(user_id=user.id, profile_id=profile.id, job_id=job.id, mode=EXTERNAL, status=status,
+                    stage="done", notes=str(body.get("notes") or "").strip(), applied_at=applied_at)
+    db.add(a)
+    db.flush()
+    db.add(ApplicationEvent(application_id=a.id, type="status", detail={"from": "", "to": status, "added_by_hand": True}))
+    db.commit()
+    _sync(db, user)
+    a, f = _one(db, user, a.id)
+    return _item(a, f)
+
+
+@router.put("/applications/{app_id}/details")
+def edit_details(app_id: int, body: dict = Body(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Correct the job's details (title, company, link, platform, location, salary, description) and the applied date."""
+    a = db.get(Application, app_id)
+    if not a or a.user_id != user.id:
+        raise HTTPException(404, "Application not found")
+    fields = _job_fields(body)
+    for k in ("title", "company"):
+        if k in fields and not fields[k]:
+            raise HTTPException(400, "The job title and the company cannot be empty.")
+    for k, v in fields.items():
+        setattr(a.job, k, v)
+    if "applied_at" in body:
+        a.applied_at = _parse_when(body.get("applied_at"))
+    db.commit()
+    _sync(db, user)
+    a, f = _one(db, user, a.id)
+    return _item(a, f)
+
+
+@router.delete("/applications/{app_id}")
+def delete_added(app_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Remove an application added by hand (the extension's own are removed in the extension)."""
+    a = db.get(Application, app_id)
+    if not a or a.user_id != user.id:
+        raise HTTPException(404, "Application not found")
+    if a.mode != EXTERNAL:
+        raise HTTPException(400, "Only applications added by hand can be removed here.")
+    job = a.job
+    db.query(ApplicationEvent).filter(ApplicationEvent.application_id == a.id).delete()
+    db.delete(a)
+    db.flush()
+    if not db.query(Application.id).filter(Application.job_id == job.id).first():
+        db.delete(job)  # made for this application only
+    db.commit()
+    _sync(db, user)
+    return {"ok": True}
+
+
+@router.get("/sources")
+def sources(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Platform names already used, most used first, for the add form's suggestions."""
+    rows = db.query(Job.source).join(Application, Application.job_id == Job.id).filter(Application.user_id == user.id).all()
+    counts = Counter(platform(s) for (s,) in rows if s)
+    return {"sources": [s for s, _ in counts.most_common(40)]}
+
+
+# Job board names for the hosts applications come from; any other host shows as its own name.
+PLATFORMS = {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby", "workday": "Workday", "myworkdayjobs": "Workday",
+             "rippling": "Rippling", "adp": "ADP", "applytojob": "JazzHR", "paycom": "Paycom", "paylocity": "Paylocity",
+             "gem": "Gem", "workable": "Workable", "smartrecruiters": "SmartRecruiters", "icims": "iCIMS", "jobvite": "Jobvite",
+             "bamboohr": "BambooHR", "breezy": "Breezy", "recruitee": "Recruitee", "teamtailor": "Teamtailor",
+             "dice": "Dice", "jobright": "Jobright", "linkedin": "LinkedIn", "indeed": "Indeed", "wellfound": "Wellfound",
+             "ultipro": "UKG", "ukg": "UKG", "successfactors": "SuccessFactors", "taleo": "Taleo", "oraclecloud": "Oracle"}
+
+
+def platform(source: str) -> str:
+    """A readable platform name for a job's source ("Greenhouse", or a host such as "ats.rippling.com")."""
+    s = (source or "").strip()
+    if not s:
+        return "Unknown"
+    low = s.lower()
+    for key, name in PLATFORMS.items():
+        if key in low:
+            return name
+    if "." in s and " " not in s:  # a host: its main name, e.g. careers.acme.com -> acme.com
+        parts = low.split(".")
+        return ".".join(parts[-2:])
+    return s
 
 
 # Thumbnails: the top of the screenshot (what the job page showed first), small. Kept for the session.

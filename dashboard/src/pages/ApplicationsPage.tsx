@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { saveBlob } from '../api/client';
 import { useJobLinksMeta } from '../api/queries';
-import { APP_GROUPS, trackerApi, type ApplicationsQuery, type TrackedApplication } from '../api/tracker';
+import { APP_GROUPS, EXTERNAL, trackerApi, type ApplicationsQuery, type TrackedApplication, type TrackedApplicationDetail } from '../api/tracker';
 import { useApplications, useUpdateApplication } from '../api/trackerQueries';
 import { Icon } from '../components/Icon';
 import { Empty, ErrorBox, Pagination, Spinner, Tag } from '../components/ui';
 import { ApplicationDrawer, StatusSelect } from '../features/applications/ApplicationDrawer';
+import { ApplicationForm } from '../features/applications/ApplicationForm';
 import { APP_SORTS, FILE_LABEL, GROUP_LABEL } from '../features/applications/constants';
 import { openFile, openFolder } from '../features/applications/files';
 import { ScreenshotThumb, ScreenshotViewer } from '../features/applications/Screenshot';
@@ -16,7 +17,7 @@ import { shortDate, timeAgo } from '../lib/format';
 const PAGE_SIZE = 25;
 const KEYS = ['q', 'profile', 'group', 'days', 'follow_up', 'screenshot', 'sort'] as const;
 
-/** Applications made with the extension: what was sent, with which profile, the job page as it was, and answers. */
+/** Applications made with the extension or added by hand: what was sent, with which profile, the job page as it was, and answers. */
 export function ApplicationsPage() {
   const [params, setParams] = useSearchParams();
   const get = useCallback((k: string) => params.get(k) ?? '', [params]);
@@ -40,6 +41,8 @@ export function ApplicationsPage() {
   const [viewer, setViewer] = useState<{ items: TrackedApplication[]; index: number } | null>(null);
   const [search, setSearch] = useState(get('q'));
   const [exporting, setExporting] = useState(false);
+  // The add form (null app) or the edit form for an application's details; closed when undefined.
+  const [form, setForm] = useState<{ app: TrackedApplicationDetail | null } | undefined>();
 
   useEffect(() => {
     const id = setTimeout(() => search !== get('q') && set({ q: search.trim() ? search : '' }), 300);
@@ -69,13 +72,18 @@ export function ApplicationsPage() {
         <div>
           <h1>Applications</h1>
           <p className="muted">
-            {data ? `${data.total.toLocaleString()} application${data.total === 1 ? '' : 's'}` : 'Loading…'} made with the extension.
+            {data ? `${data.total.toLocaleString()} application${data.total === 1 ? '' : 's'}` : 'Loading…'} made with the extension or added by hand.
             Click a picture to see the job page as it was; click a row for the resume sent, notes and history.
           </p>
         </div>
-        <button className="btn line" onClick={exportCsv} disabled={exporting || !data?.total}>
-          <Icon name="download" /> {exporting ? 'Exporting…' : 'Export CSV'}
-        </button>
+        <div className="row gap-sm">
+          <button className="btn line" onClick={exportCsv} disabled={exporting || !data?.total}>
+            <Icon name="download" /> {exporting ? 'Exporting…' : 'Export CSV'}
+          </button>
+          <button className="btn" onClick={() => setForm({ app: null })}>
+            <Icon name="plus" /> Add application
+          </button>
+        </div>
       </header>
 
       <div className="filters">
@@ -120,7 +128,7 @@ export function ApplicationsPage() {
       {isLoading ? <Spinner /> : error ? <ErrorBox error={error} /> : (
         <section className={`card flush${isPlaceholderData ? ' stale' : ''}`}>
           {items.length === 0 ? (
-            <Empty icon="send" title="No applications match">Applications appear here when the extension makes a resume for a job.</Empty>
+            <Empty icon="send" title="No applications match">Applications appear here when the extension makes a resume for a job, or when you add one sent another way.</Empty>
           ) : (
             <div className="table-wrap">
               <table className="table jobs apps">
@@ -138,7 +146,8 @@ export function ApplicationsPage() {
                         <div className="job-sub">
                           <strong>{a.job.company}</strong>
                           {a.job.location && <span>· {a.job.location}</span>}
-                          {a.job.source && <span className="muted">· {a.job.source}</span>}
+                          {a.job.source && <span className="muted">· {a.job.platform}</span>}
+                          {a.mode === EXTERNAL && <Tag>Added by hand</Tag>}
                           {a.notes && <span className="note-dot" title={a.notes}>· note</span>}
                         </div>
                       </td>
@@ -172,9 +181,11 @@ export function ApplicationsPage() {
                             <Icon name="folder" />
                           </button>
                         )}
-                        <a className="icon-btn" href={a.job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${a.job.title}`}>
-                          <Icon name="external" />
-                        </a>
+                        {a.job.url && (
+                          <a className="icon-btn" href={a.job.url} target="_blank" rel="noreferrer" title="Open job page" aria-label={`Open ${a.job.title}`}>
+                            <Icon name="external" />
+                          </a>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -187,7 +198,9 @@ export function ApplicationsPage() {
         </section>
       )}
 
-      <ApplicationDrawer id={openId} onClose={() => setOpenId(null)} onViewScreenshot={(app) => {
+      <ApplicationForm open={form !== undefined} app={form?.app ?? null} defaultProfileId={Number(get('profile')) || 0}
+        onClose={() => setForm(undefined)} onSaved={(id) => { setForm(undefined); setOpenId(id); }} />
+      <ApplicationDrawer id={form ? null : openId} onClose={() => setOpenId(null)} onEdit={(app) => setForm({ app })} onViewScreenshot={(app) => {
         const i = items.findIndex((a) => a.id === app.id);
         setViewer(i >= 0 ? { items, index: i } : { items: [app], index: 0 });
       }} />

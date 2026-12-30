@@ -3,6 +3,7 @@ import { useTrackerStats } from '../../api/trackerQueries';
 import { ErrorBox } from '../../components/ui';
 import { num } from '../../lib/format';
 import { DailyBars } from '../overview/charts';
+import { pct } from './InterviewInsights';
 
 function Stat({ label, value, to, hint }: { label: string; value: number; to: string; hint?: string }) {
   return (
@@ -14,7 +15,6 @@ function Stat({ label, value, to, hint }: { label: string; value: number; to: st
   );
 }
 
-const pct = (rate: number | null) => (rate === null ? '—' : `${Math.round(rate * 100)}%`);
 
 /** Applications sent with the extension: counts, per day, and how each profile is doing. */
 export function ApplicationsOverview() {
@@ -43,13 +43,13 @@ export function ApplicationsOverview() {
             <h2>Profiles</h2>
             <Link to="/applications" className="small">All applications</Link>
           </div>
-          <p className="muted small">Response rate: interviews and offers per application sent.</p>
+          <p className="muted small">Interview rate: applications now at interview or offer, per application sent. More detail below.</p>
           <div className="table-wrap">
             <table className="table runs">
               <thead>
                 <tr>
                   <th>Profile</th><th className="num">7 days</th><th className="num">Sent</th>
-                  <th className="num">Companies</th><th className="num">Interviews</th><th className="num">Response</th><th className="num">Follow-up</th>
+                  <th className="num">Companies</th><th className="num">Interviews</th><th className="num">Interview rate</th><th className="num">Follow-up</th>
                 </tr>
               </thead>
               <tbody>

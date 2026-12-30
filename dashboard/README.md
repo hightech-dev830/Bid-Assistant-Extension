@@ -69,6 +69,20 @@ can be added to chosen profiles, renamed or retyped for every profile, or delete
 The backend routes are in `backend/app/routers/admin.py` (`/api/admin/...`); profile edits use the extension's
 own `/api/profiles` routes.
 
+## Interview rate and applications added by hand
+
+**Overview → Interview rate** (filters: period by date sent, profile): interview rate, answer rate, offers,
+rejections, median days to interview and applications with no answer yet; the path from sent to offer; time to
+interview; the rate by week sent; and the rate by profile, platform, way of applying (Auto apply, filled by you,
+added by hand), seniority in the job title and resume template, with the list of interviews. An application
+counts as interviewed when its status reached Interview or Offer, even if it was rejected later; set the status
+when the invitation comes, so the days to interview are right. Rows with fewer than 10 applications are faded.
+
+**Applications → Add application** records one sent without the extension (mode `external`): profile, status,
+company, title, link, platform, date, location, salary, notes, description. A second application of a profile to
+the same company asks first. **Edit details** (any application) corrects the job and the sent date; applications
+added by hand can be removed. Backend: `routers/tracker.py` and `routers/interviews.py`.
+
 ## Generate resume
 
 **Generate resume** makes a resume and cover letter for any job without opening an application: choose the

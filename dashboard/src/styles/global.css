@@ -359,3 +359,28 @@ fieldset.field { border: 0; min-width: 0; }
 .gen-history tbody tr:hover { background: #FAF9FD; }
 .gen-history tbody tr.selected { background: var(--violet-50); }
 @media (max-width: 1100px) { .gen { grid-template-columns: 1fr; } }
+
+/* ---- interview rate ---- */
+.gap-lg { gap: 18px; }
+.self-start { align-self: flex-start; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.card-pad { padding: 16px 20px; }
+.ratelist, .funnel { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.ratelist li { display: grid; grid-template-columns: minmax(110px, 190px) 1fr 52px 72px; align-items: center; gap: 12px; padding: 5px 0; }
+.ratelist li.few { opacity: .55; }
+.ratelist-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ratelist-label a { color: inherit; }
+.ratelist-rate { text-align: right; font-weight: 600; }
+.ratelist-n { text-align: right; white-space: nowrap; }
+.funnel li { display: grid; grid-template-columns: 110px 1fr 48px 46px; align-items: center; gap: 10px; padding: 6px 0; }
+.funnel-label { font-weight: 600; white-space: nowrap; }
+.funnel-value, .funnel-pct { text-align: right; }
+.funnel .barlist-track { height: 14px; }
+.wrate .daily-plot { height: 150px; padding-top: 22px; gap: 6px; }
+.wrate .daily-col { padding: 0 4px; }
+.wrate-value { position: absolute; left: 0; right: 0; margin-bottom: 3px; text-align: center; font-size: 11.5px; color: var(--ink-2); }
+.daily-bar.few { background: var(--violet-100); }
+.wrate-axis { display: flex; gap: 6px; }
+.wrate-axis span { flex: 1; text-align: center; font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+@media (max-width: 1200px) { .grid-3 { grid-template-columns: 1fr; } }

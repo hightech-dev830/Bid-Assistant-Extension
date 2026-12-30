@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { APP_STATUSES, type AppStatus, type TrackedApplication, type TrackedApplicationDetail } from '../../api/tracker';
-import { useApplication, useUpdateApplication } from '../../api/trackerQueries';
+import { APP_STATUSES, EXTERNAL, type AppStatus, type TrackedApplication, type TrackedApplicationDetail } from '../../api/tracker';
+import { useApplication, useRemoveApplication, useUpdateApplication } from '../../api/trackerQueries';
 import { Drawer } from '../../components/Drawer';
 import { Icon } from '../../components/Icon';
 import { ErrorBox, Spinner, Tag } from '../../components/ui';
@@ -11,6 +11,7 @@ import { ScreenshotPreview } from './Screenshot';
 
 function eventText(e: TrackedApplicationDetail['events'][number]): string {
   const d = e.detail;
+  if (e.type === 'status' && d.added_by_hand) return `Added by hand as ${STATUS_LABEL[d.to as AppStatus] ?? d.to}`;
   if (e.type === 'status') return `Status: ${STATUS_LABEL[d.from as AppStatus] ?? d.from} → ${STATUS_LABEL[d.to as AppStatus] ?? d.to}`;
   if (e.type === 'autofill') return `Form filled: ${Number(d.filled ?? 0)} of ${Number(d.total ?? 0)} fields`;
   if (e.type === 'generated') return `Resume made${d.template ? ` (${String(d.template)} template)` : ''}`;
@@ -29,9 +30,18 @@ export function StatusSelect({ value, group, onChange, disabled, compact }: {
   );
 }
 
-export function ApplicationDrawer({ id, onClose, onViewScreenshot }: { id: number | null; onClose: () => void; onViewScreenshot: (app: TrackedApplication) => void }) {
+export function ApplicationDrawer({ id, onClose, onViewScreenshot, onEdit }: {
+  id: number | null; onClose: () => void; onViewScreenshot: (app: TrackedApplication) => void; onEdit: (app: TrackedApplicationDetail) => void;
+}) {
   const { data: app, error, isLoading } = useApplication(id);
   const update = useUpdateApplication();
+  const remove = useRemoveApplication();
+  const external = app?.mode === EXTERNAL;
+  const removeApp = () => {
+    if (app && window.confirm(`Remove the application to ${app.job.company} (${app.job.title}) for ${app.profile_name}?`)) {
+      remove.mutate(app.id, { onSuccess: onClose });
+    }
+  };
   const [notes, setNotes] = useState('');
   useEffect(() => setNotes(app?.notes ?? ''), [app?.id, app?.notes]);
   const notesChanged = app && notes !== app.notes;
@@ -48,6 +58,8 @@ export function ApplicationDrawer({ id, onClose, onViewScreenshot }: { id: numbe
             <h2>{app.job.title}</h2>
             <div className="row gap-sm wrap">
               <span className={`badge ${GROUP_CLASS[app.group]}`}>{GROUP_LABEL[app.group]}</span>
+              {external && <Tag>Added by hand</Tag>}
+              {app.job.source && <Tag>{app.job.platform}</Tag>}
               {app.sent_at && <Tag>Sent {dateTime(app.sent_at)}</Tag>}
               {app.follow_up ? <Tag tone="amber">Follow up: {app.waiting_days} days, no answer</Tag>
                 : app.waiting_days !== null && <Tag>Waiting {app.waiting_days} day{app.waiting_days === 1 ? '' : 's'}</Tag>}
@@ -55,15 +67,22 @@ export function ApplicationDrawer({ id, onClose, onViewScreenshot }: { id: numbe
               {app.job.salary && <Tag tone="violet">{app.job.salary}</Tag>}
             </div>
             <div className="row gap-sm wrap">
-              <a className="btn sm" href={app.job.url} target="_blank" rel="noreferrer"><Icon name="external" /> Open job page</a>
+              {app.job.url && <a className="btn sm" href={app.job.url} target="_blank" rel="noreferrer"><Icon name="external" /> Open job page</a>}
               {app.has_screenshot && <button className="btn line sm" onClick={() => onViewScreenshot(app)}><Icon name="image" size={16} /> Screenshot</button>}
+              <button className="btn line sm" onClick={() => onEdit(app)}><Icon name="edit" size={16} /> Edit details</button>
+              {external && (
+                <button className="btn danger sm" disabled={remove.isPending} onClick={removeApp}><Icon name="trash" size={16} /> Remove</button>
+              )}
             </div>
+            {remove.error && <span className="danger-text small">{remove.error.message}</span>}
           </header>
 
-          <section>
-            <h3>Job page when you applied</h3>
-            <ScreenshotPreview app={app} onExpand={() => onViewScreenshot(app)} />
-          </section>
+          {(!external || app.has_screenshot) && (
+            <section>
+              <h3>Job page when you applied</h3>
+              <ScreenshotPreview app={app} onExpand={() => onViewScreenshot(app)} />
+            </section>
+          )}
 
           <section className="card bid-card">
             <div className="row between">
@@ -87,7 +106,7 @@ export function ApplicationDrawer({ id, onClose, onViewScreenshot }: { id: numbe
 
           <section>
             <h3>What you sent</h3>
-            {docs.length === 0 ? <p className="muted small">No resume files were made.</p> : (
+            {docs.length === 0 ? <p className="muted small">{external ? 'Sent without the extension: no resume files here.' : 'No resume files were made.'}</p> : (
               <div className="file-list">
                 {docs.map((k) => (
                   <button key={k} className="file-btn" onClick={() => openFile(app.id, k)} title={app.file_names[k]}>

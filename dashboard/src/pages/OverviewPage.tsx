@@ -3,6 +3,7 @@ import { useJobLinksMeta, useJobLinksStats } from '../api/queries';
 import { BID_STATUSES, type FetchRun, type SourceRunCounts } from '../api/types';
 import { Empty, ErrorBox, Spinner } from '../components/ui';
 import { ApplicationsOverview } from '../features/applications/ApplicationsOverview';
+import { InterviewInsights } from '../features/applications/InterviewInsights';
 import { BarList, DailyBars } from '../features/overview/charts';
 import { BID_LABEL, WORK_MODE_LABEL } from '../features/jobLinks/constants';
 import { duration, num, timeAgo } from '../lib/format';
@@ -50,6 +51,8 @@ export function OverviewPage() {
 
       <h2 className="section-title">Applications</h2>
       <ApplicationsOverview />
+
+      <InterviewInsights />
 
       <h2 className="section-title">Job links</h2>
       <div className="stats">
