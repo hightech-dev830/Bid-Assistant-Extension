@@ -208,7 +208,7 @@ function ProfileEditor({ profile: p, onDeleted }: { profile: ProfileWithStats; o
         </div>
       </section>
 
-      <MailboxesCard profileId={p.id} />
+      <MailboxesCard profileId={p.id} profileName={p.name} />
 
       <div className="grid-2">
         <section className="card">

@@ -96,7 +96,7 @@ export const adminApi = {
     api<AnswerCell>('POST', `/api/admin/answers/${profileId}`, { body: { key, answer } }),
 };
 
-/** A profile's email account, read to pick up codes sites email during an application (backend routers/mailboxes.py). */
+/** A profile's Gmail or Outlook account, connected with OAuth and read only (backend routers/mailboxes.py). */
 export interface Mailbox {
   id: number;
   profile_id: number;
@@ -106,27 +106,31 @@ export interface Mailbox {
   enabled: boolean;
   status: 'pending' | 'connected' | 'error';
   last_error: string;
-  has_password: boolean;
+  /** Calendar events can be read. */
+  calendar: boolean;
   last_checked_at: string | null;
   last_code_at: string | null;
-  /** Outlook while signing in: open verification_uri and enter user_code. */
-  signin: { user_code: string; verification_uri: string; interval: number; expires_at: string } | null;
 }
+
+export interface MailMessage { id: string; from: string; from_name: string; subject: string; preview: string; received_at: string; unread: boolean }
+export interface CalendarEvent { id: string; title: string; start: string; end: string; all_day: boolean; location: string; organizer: string; link: string }
+/** Which providers can connect (their OAuth app is set in Settings), and the redirect URI to register. */
+export interface MailApps { gmail: boolean; outlook: boolean; redirect_uri: string }
+export interface MailAppSettings { google_client_id: string; google_client_secret: string; ms_client_id: string; ms_client_secret: string; oauth_redirect_uri: string }
 
 export const mailApi = {
   all: () => api<Mailbox[]>('GET', '/api/mailboxes'),
   ofProfile: (profileId: number) => api<Mailbox[]>('GET', `/api/profiles/${profileId}/mailboxes`),
-  addGmail: (profileId: number, address: string, app_password: string) =>
-    api<Mailbox>('POST', `/api/profiles/${profileId}/mailboxes`, { body: { provider: 'gmail', address, app_password } }),
-  addOutlook: (profileId: number) => api<Mailbox>('POST', `/api/profiles/${profileId}/mailboxes`, { body: { provider: 'outlook' } }),
-  connect: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/connect`),
-  poll: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/poll`),
+  apps: () => api<MailApps>('GET', '/api/mailboxes/apps'),
+  /** The Google / Microsoft sign-in page to open in a popup. */
+  connect: (profileId: number, provider: Mailbox['provider']) =>
+    api<{ url: string }>('POST', `/api/profiles/${profileId}/mailboxes/connect`, { body: { provider } }),
+  reconnect: (id: number) => api<{ url: string }>('POST', `/api/mailboxes/${id}/reconnect`),
   check: (id: number) => api<Mailbox>('POST', `/api/mailboxes/${id}/check`),
   checkAll: () => api<Mailbox[]>('POST', '/api/mailboxes/check-all'),
-  update: (id: number, change: { enabled?: boolean; address?: string; app_password?: string }) =>
-    api<Mailbox>('PUT', `/api/mailboxes/${id}`, { body: change }),
-  remove: (id: number) => api<{ ok: boolean }>('DELETE', `/api/mailboxes/${id}`),
-  /** The Microsoft app (client) ID Outlook sign-in uses: a user setting. */
-  msClientId: () => api<{ ms_client_id?: string }>('GET', '/api/settings').then((s) => s.ms_client_id ?? ''),
-  setMsClientId: (ms_client_id: string) => api<{ ms_client_id?: string }>('PUT', '/api/settings', { body: { ms_client_id } }),
+  update: (id: number, change: { enabled?: boolean }) => api<Mailbox>('PUT', `/api/mailboxes/${id}`, { body: change }),
+  disconnect: (id: number) => api<{ ok: boolean }>('DELETE', `/api/mailboxes/${id}`),
+  messages: (id: number, limit = 15) => api<{ address: string; messages: MailMessage[] }>('GET', `/api/mailboxes/${id}/messages`, { params: { limit } }),
+  events: (id: number, days = 14) => api<{ address: string; events: CalendarEvent[] }>('GET', `/api/mailboxes/${id}/events`, { params: { days } }),
+  saveAppSettings: (values: Partial<MailAppSettings>) => api<MailAppSettings>('PUT', '/api/settings', { body: values }),
 };

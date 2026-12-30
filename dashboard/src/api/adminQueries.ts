@@ -61,12 +61,12 @@ export function useQuestionAction<T, R>(fn: (arg: T) => Promise<R>) {
 export const mailKeys = {
   all: ['mail', 'all'] as const,
   profile: (id: number) => ['mail', 'profile', id] as const,
-  msClientId: ['mail', 'ms-client-id'] as const,
+  apps: ['mail', 'apps'] as const,
 };
 export const useAllMailboxes = () => useQuery({ queryKey: mailKeys.all, queryFn: mailApi.all });
 export const useProfileMailboxes = (profileId: number) =>
   useQuery({ queryKey: mailKeys.profile(profileId), queryFn: () => mailApi.ofProfile(profileId) });
-export const useMsClientId = () => useQuery({ queryKey: mailKeys.msClientId, queryFn: mailApi.msClientId });
+export const useMailApps = () => useQuery({ queryKey: mailKeys.apps, queryFn: mailApi.apps });
 
 /** Any mailbox change: reload every mailbox list (the profile's and the overview). */
 export function useMailAction<T, R>(fn: (arg: T) => Promise<R>) {

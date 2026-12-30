@@ -1,29 +1,47 @@
-"""Profile mailboxes: read (never send or change) recent email to pick up a code a site sends during an
-application, e.g. the Greenhouse security code.
+"""Profile mailboxes: Gmail and Outlook accounts connected per profile with OAuth (the account owner signs in to
+Google or Microsoft in a popup and agrees). Read only: mail and calendar are read, never sent, changed or deleted.
 
-Gmail: IMAP with an app password (Google Account > Security > 2-Step Verification > App passwords).
-Outlook / Hotmail / Microsoft 365: Microsoft Graph with Mail.Read. The person signs in once with a device code
-(microsoft.com/devicelogin); the backend keeps the refresh token and renews it. The Graph app is the user's own
-registration in Microsoft Entra (Settings: ms_client_id), with personal accounts and public client flows allowed.
+Used to pick up a code or verification link a site emails during an application (Greenhouse's security code,
+Workday's "verify your account"), and to list recent mail and upcoming calendar events on the dashboards.
 
-Only the code is taken from a message; message text is neither stored nor sent anywhere."""
+The OAuth apps are the user's own: a Google Cloud OAuth client (Gmail API and Google Calendar API on) and a
+Microsoft Entra app registration, set once in Settings. Sign-in uses the authorization code flow with PKCE; the
+backend keeps the refresh token and renews the access token. Message text is not stored."""
+import base64
 import email
+import hashlib
 import html
-import imaplib
 import re
+import secrets
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
+from urllib.parse import urlencode
 
 import httpx
 
 from ..models import Mailbox
+from . import llm
 
-GMAIL_HOST = "imap.gmail.com"
-AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0"
-GRAPH = "https://graph.microsoft.com/v1.0"
-SCOPES = "offline_access User.Read Mail.Read"
 PROVIDERS = ("gmail", "outlook")
+NAMES = {"gmail": "Gmail", "outlook": "Outlook"}
+DEFAULT_REDIRECT = "http://localhost:8765/api/oauth/callback"
+
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+GOOGLE_REVOKE = "https://oauth2.googleapis.com/revoke"
+GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
+GCAL = "https://www.googleapis.com/calendar/v3"
+GOOGLE_SCOPES = ("openid email https://www.googleapis.com/auth/gmail.readonly "
+                 "https://www.googleapis.com/auth/calendar.readonly")
+
+MS_AUTH = "https://login.microsoftonline.com/common/oauth2/v2.0"
+GRAPH = "https://graph.microsoft.com/v1.0"
+MS_SCOPES = "offline_access openid email User.Read Mail.Read Calendars.Read"
+
 # Senders whose emails carry application codes. Others can be passed by the caller.
 DEFAULT_SENDERS = ("greenhouse",)
 # Account emails with a link to press (Workday's "verify your account").
@@ -39,62 +57,253 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _http() -> httpx.Client:
-    return httpx.Client(timeout=20)
-
-
-# ---- Gmail (IMAP) -------------------------------------------------------------------
-def _gmail_login(mb: Mailbox) -> imaplib.IMAP4_SSL:
-    password = re.sub(r"\s+", "", mb.secret or "")
-    if not mb.address or not password:
-        raise MailError("Enter the Gmail address and its app password.")
-    try:
-        conn = imaplib.IMAP4_SSL(GMAIL_HOST, 993, timeout=20)
-    except OSError as exc:
-        raise MailError(f"Gmail could not be reached: {exc}")
-    try:
-        conn.login(mb.address, password)
-    except imaplib.IMAP4.error:
-        raise MailError("Gmail refused the sign-in. Use an app password (Google Account > Security > 2-Step Verification > "
-                        "App passwords), not the account password, and check that IMAP is on in Gmail settings.")
-    return conn
-
-
-def _all_mail(conn: imaplib.IMAP4_SSL) -> str:
-    """The All Mail folder (its name depends on the account language), else the inbox."""
-    ok, rows = conn.list()
-    for row in rows or []:
-        line = row.decode(errors="replace") if isinstance(row, bytes) else str(row)
-        if "\\All" in line:
-            name = line.rsplit(' "/" ', 1)[-1].strip()
-            return name if name.startswith('"') else f'"{name}"'
-    return "INBOX"
-
-
-def _gmail_messages(mb: Mailbox, since: datetime, senders: tuple[str, ...], links: bool = False) -> list[dict]:
-    conn = _gmail_login(mb)
-    try:
-        conn.select(_all_mail(conn), readonly=True)
-        days = max(1, (_now() - since).days + 1)
-        who = " OR ".join(f"from:{s}" for s in senders)
-        # in:anywhere: spam too, where a first code email from a new sender may land.
-        subjects = 'subject:verify OR subject:activate OR subject:confirm' if links else 'subject:"security code" OR subject:"verification code"'
-        query = f'in:anywhere newer_than:{days}d ({who} OR {subjects})'
-        quoted = '"' + query.replace("\\", "\\\\").replace('"', '\\"') + '"'
-        ok, data = conn.uid("SEARCH", "X-GM-RAW", quoted)
-        uids = (data[0] or b"").split() if ok == "OK" else []
-        out = []
-        for uid in uids[-10:]:
-            ok, msg = conn.uid("FETCH", uid, "(RFC822)")
-            raw = next((part[1] for part in msg or [] if isinstance(part, tuple)), None)
-            if raw:
-                out.append(_parse_rfc822(raw))
-        return out
-    finally:
+def _http(provider: str = "", settings: dict | None = None) -> httpx.Client:
+    """Outlook calls go through the proxy in Settings when it is on: some networks cannot reach
+    login.microsoftonline.com directly (the sign-in then times out)."""
+    proxy = None
+    if provider == "outlook" and settings:
         try:
-            conn.logout()
-        except Exception:
+            proxy = llm.proxy_url(settings)
+        except llm.LLMError:
+            proxy = None
+    return httpx.Client(timeout=20, proxy=proxy)
+
+
+def _json(r: httpx.Response) -> dict:
+    try:
+        data = r.json()
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _why(data: dict, r: httpx.Response) -> str:
+    err = data.get("error")
+    if isinstance(err, dict):  # Google / Graph API errors
+        return str(err.get("message") or err.get("code") or r.status_code)
+    return str(data.get("error_description") or err or r.text[:200] or r.status_code).split("\r\n")[0][:240]
+
+
+# ---- OAuth sign-in ------------------------------------------------------------------------
+def apps(settings: dict) -> dict:
+    """Which providers have an OAuth app set in Settings, and the redirect URI to register."""
+    return {"gmail": bool(settings.get("google_client_id") and settings.get("google_client_secret")),
+            "outlook": bool(settings.get("ms_client_id")),
+            "redirect_uri": redirect_uri(settings)}
+
+
+def redirect_uri(settings: dict) -> str:
+    return (settings.get("oauth_redirect_uri") or "").strip() or DEFAULT_REDIRECT
+
+
+_pending: dict[str, dict] = {}  # state -> sign-in in progress (one use, 15 minutes)
+_lock = threading.Lock()
+
+
+def start(provider: str, settings: dict, *, user_id: int, profile_id: int, mailbox_id: int | None = None,
+          login_hint: str = "") -> str:
+    """The provider's sign-in page address for a popup. The answer comes back to finish() through the callback."""
+    if provider == "gmail" and not apps(settings)["gmail"]:
+        raise MailError("Add the Google OAuth client ID and secret in Settings > Mailboxes first (the steps are there).")
+    if provider == "outlook" and not settings.get("ms_client_id"):
+        raise MailError("Add the Microsoft app (client) ID in Settings > Mailboxes first (the steps are there).")
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    state = secrets.token_urlsafe(32)
+    with _lock:
+        for key in [k for k, v in _pending.items() if v["expires"] < time.time()]:
+            _pending.pop(key, None)
+        _pending[state] = {"provider": provider, "user_id": user_id, "profile_id": profile_id, "mailbox_id": mailbox_id,
+                           "verifier": verifier, "expires": time.time() + 900}
+    common = {"response_type": "code", "redirect_uri": redirect_uri(settings), "state": state,
+              "code_challenge": challenge, "code_challenge_method": "S256"}
+    if login_hint:
+        common["login_hint"] = login_hint
+    if provider == "gmail":
+        # offline + consent: Google returns a refresh token every time, also when the account agreed before.
+        query = {**common, "client_id": settings["google_client_id"], "scope": GOOGLE_SCOPES,
+                 "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true"}
+        return f"{GOOGLE_AUTH}?{urlencode(query)}"
+    query = {**common, "client_id": settings["ms_client_id"], "scope": MS_SCOPES, "response_mode": "query",
+             "prompt": "select_account"}
+    return f"{MS_AUTH}/authorize?{urlencode(query)}"
+
+
+def take_state(state: str) -> dict:
+    """The sign-in a callback belongs to (each state works once)."""
+    with _lock:
+        item = _pending.pop(state or "", None)
+    if not item or item["expires"] < time.time():
+        raise MailError("This sign-in link is old or was already used. Press Connect again.")
+    return item
+
+
+def finish(item: dict, code: str, settings: dict) -> tuple[str, dict]:
+    """Trades the code from the callback for tokens. Returns (account address, token)."""
+    data = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri(settings),
+            "code_verifier": item["verifier"]}
+    if item["provider"] == "gmail":
+        data.update(client_id=settings.get("google_client_id", ""), client_secret=settings.get("google_client_secret", ""))
+        url = GOOGLE_TOKEN
+    else:
+        data.update(client_id=settings.get("ms_client_id", ""), scope=MS_SCOPES)
+        if settings.get("ms_client_secret"):
+            data["client_secret"] = settings["ms_client_secret"]
+        url = f"{MS_AUTH}/token"
+    with _http(item["provider"], settings) as http:
+        r = http.post(url, data=data)
+    got = _json(r)
+    if r.status_code != 200 or "access_token" not in got:
+        raise MailError(f"{NAMES[item['provider']]} did not finish the sign-in: {_why(got, r)}")
+    token = _token(got)
+    if not token["refresh_token"]:
+        raise MailError(f"{NAMES[item['provider']]} gave no lasting access (no refresh token). Press Connect again.")
+    mb = Mailbox(provider=item["provider"], token=token)
+    if item["provider"] == "gmail":
+        granted = set(token.get("scope", "").split())
+        if "https://www.googleapis.com/auth/gmail.readonly" not in granted:
+            raise MailError("Gmail access was not allowed. Press Connect again and tick \"Read your email\" on Google's page.")
+    return check(mb, settings), mb.token
+
+
+def _token(data: dict) -> dict:
+    return {"access_token": data["access_token"], "refresh_token": data.get("refresh_token", ""),
+            "scope": data.get("scope", ""),
+            "expires_at": (_now() + timedelta(seconds=int(data.get("expires_in") or 3600) - 120)).isoformat()}
+
+
+def _access(mb: Mailbox, settings: dict) -> str:
+    """A working access token, renewed with the refresh token when needed (mb.token is updated; commit it)."""
+    tok = mb.token or {}
+    if tok.get("access_token") and tok.get("expires_at") and datetime.fromisoformat(tok["expires_at"]) > _now():
+        return tok["access_token"]
+    if not tok.get("refresh_token"):
+        raise MailError("Not connected. Press Connect again and sign in.")
+    if mb.provider == "gmail":
+        url = GOOGLE_TOKEN
+        data = {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"],
+                "client_id": settings.get("google_client_id", ""), "client_secret": settings.get("google_client_secret", "")}
+    else:
+        url = f"{MS_AUTH}/token"
+        data = {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": settings.get("ms_client_id", ""),
+                "scope": MS_SCOPES}
+        if settings.get("ms_client_secret"):
+            data["client_secret"] = settings["ms_client_secret"]
+    with _http(mb.provider, settings) as http:
+        r = http.post(url, data=data)
+    got = _json(r)
+    if r.status_code != 200 or "access_token" not in got:
+        raise MailError(f"The {NAMES[mb.provider]} connection has ended ({_why(got, r)}). Press Reconnect and sign in again.")
+    new = _token(got)
+    new["refresh_token"] = new["refresh_token"] or tok["refresh_token"]
+    new["scope"] = new["scope"] or tok.get("scope", "")
+    mb.token = new
+    return new["access_token"]
+
+
+def revoke(mb: Mailbox) -> None:
+    """Disconnect: Google is told to drop the grant. Microsoft has no per-app revoke for a token; the account owner
+    can remove the app at account.live.com/consent/Manage (personal) or myapps.microsoft.com (work)."""
+    tok = (mb.token or {}).get("refresh_token") or (mb.token or {}).get("access_token")
+    if mb.provider == "gmail" and tok:
+        try:
+            with _http() as http:
+                http.post(GOOGLE_REVOKE, data={"token": tok})
+        except httpx.HTTPError:
             pass
+
+
+def _get(mb: Mailbox, settings: dict, url: str, params: dict | None = None, headers: dict | None = None) -> dict:
+    access = _access(mb, settings)
+    with _http(mb.provider, settings) as http:
+        r = http.get(url, params=params, headers={"Authorization": f"Bearer {access}", **(headers or {})})
+    data = _json(r)
+    if r.status_code == 401:
+        raise MailError(f"{NAMES[mb.provider]} refused the access ({_why(data, r)}). Press Reconnect and sign in again.")
+    if r.status_code == 403 and mb.provider == "gmail" and "has not been used" in r.text:
+        raise MailError("Turn on the Gmail API and the Google Calendar API in your Google Cloud project, then try again.")
+    if r.status_code != 200:
+        raise MailError(f"{NAMES[mb.provider]} answered {r.status_code}: {_why(data, r)}")
+    return data
+
+
+# ---- reading ---------------------------------------------------------------------------------
+def check(mb: Mailbox, settings: dict) -> str:
+    """Signs in and reads the account's address. Raises MailError. Renews the token on the way."""
+    if mb.provider == "gmail":
+        return _get(mb, settings, f"{GMAIL}/profile").get("emailAddress") or mb.address
+    me = _get(mb, settings, f"{GRAPH}/me", {"$select": "mail,userPrincipalName"})
+    return me.get("mail") or me.get("userPrincipalName") or mb.address
+
+
+def _iso(value: str | None) -> str | None:
+    return value.replace("Z", "+00:00") if value else None
+
+
+def recent(mb: Mailbox, settings: dict, limit: int = 20, query: str = "") -> list[dict]:
+    """The newest messages (every folder but trash), newest first: id, from, from_name, subject, preview, received_at, unread."""
+    limit = max(1, min(int(limit or 20), 50))
+    if mb.provider == "gmail":
+        params = {"maxResults": limit}
+        if query:
+            params["q"] = query
+        ids = [m["id"] for m in _get(mb, settings, f"{GMAIL}/messages", params).get("messages", [])]
+        _access(mb, settings)  # renew once here, not in every thread
+
+        def one(mid):
+            m = _get(mb, settings, f"{GMAIL}/messages/{mid}",
+                     [("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "Subject")])
+            heads = {h["name"].lower(): h["value"] for h in (m.get("payload") or {}).get("headers", [])}
+            name, address = parseaddr(heads.get("from", ""))
+            when = datetime.fromtimestamp(int(m.get("internalDate", "0")) / 1000, timezone.utc)
+            return {"id": mid, "from": address.lower(), "from_name": name or address, "subject": heads.get("subject", ""),
+                    "preview": html.unescape(m.get("snippet", "")), "received_at": when.isoformat(),
+                    "unread": "UNREAD" in (m.get("labelIds") or [])}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return list(pool.map(one, ids))
+    params = {"$top": str(limit), "$select": "id,subject,from,receivedDateTime,bodyPreview,isRead"}
+    if query:
+        params["$search"] = f'"{query.replace(chr(34), "")}"'
+    else:
+        params["$orderby"] = "receivedDateTime desc"
+    out = []
+    for m in _get(mb, settings, f"{GRAPH}/me/messages", params).get("value", []):
+        who = (m.get("from") or {}).get("emailAddress") or {}
+        out.append({"id": m["id"], "from": (who.get("address") or "").lower(), "from_name": who.get("name") or who.get("address") or "",
+                    "subject": m.get("subject") or "", "preview": m.get("bodyPreview") or "",
+                    "received_at": _iso(m.get("receivedDateTime")), "unread": not m.get("isRead", True)})
+    return out
+
+
+def events(mb: Mailbox, settings: dict, days: int = 14, limit: int = 50) -> list[dict]:
+    """Calendar events from now until `days` ahead, soonest first: title, start, end, all_day, location, organizer, link."""
+    days, limit = max(1, min(int(days or 14), 90)), max(1, min(int(limit or 50), 100))
+    start, end = _now(), _now() + timedelta(days=days)
+    out = []
+    if mb.provider == "gmail":
+        data = _get(mb, settings, f"{GCAL}/calendars/primary/events",
+                    {"timeMin": start.isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime",
+                     "maxResults": limit})
+        for e in data.get("items", []):
+            s, f = e.get("start") or {}, e.get("end") or {}
+            out.append({"id": e.get("id"), "title": e.get("summary") or "(no title)", "start": s.get("dateTime") or s.get("date"),
+                        "end": f.get("dateTime") or f.get("date"), "all_day": "date" in s, "location": e.get("location") or "",
+                        "organizer": (e.get("organizer") or {}).get("email", ""), "link": e.get("hangoutLink") or e.get("htmlLink") or ""})
+        return out
+    data = _get(mb, settings, f"{GRAPH}/me/calendarView",
+                {"startDateTime": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "$orderby": "start/dateTime", "$top": str(limit),
+                 "$select": "id,subject,start,end,isAllDay,location,organizer,webLink,onlineMeeting"},
+                headers={"Prefer": 'outlook.timezone="UTC"'})
+    for e in data.get("value", []):
+        def utc(x):
+            v = (x or {}).get("dateTime")
+            return (v[:19] + "+00:00") if v else None
+        out.append({"id": e.get("id"), "title": e.get("subject") or "(no title)", "start": utc(e.get("start")), "end": utc(e.get("end")),
+                    "all_day": bool(e.get("isAllDay")), "location": (e.get("location") or {}).get("displayName") or "",
+                    "organizer": ((e.get("organizer") or {}).get("emailAddress") or {}).get("address", ""),
+                    "link": (e.get("onlineMeeting") or {}).get("joinUrl") or e.get("webLink") or ""})
+    return out
 
 
 def _decode(value: str) -> str:
@@ -128,79 +337,27 @@ def _parse_rfc822(raw: bytes) -> dict:
             "received_at": received, "text": html_text(rich) if rich else plain, "html": rich}
 
 
-# ---- Outlook (Microsoft Graph) ----------------------------------------------------------
-def outlook_start(client_id: str) -> dict:
-    """Starts a device-code sign-in: the person opens verification_uri and enters user_code."""
-    if not client_id:
-        raise MailError("Add the Microsoft app ID in Settings first (see the help next to it).")
-    with _http() as http:
-        r = http.post(f"{AUTH}/devicecode", data={"client_id": client_id, "scope": SCOPES})
-    data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-    if r.status_code != 200 or "device_code" not in data:
-        raise MailError("Microsoft did not start the sign-in: " + (data.get("error_description") or r.text[:200]).split("\r\n")[0])
-    return {"device_code": data["device_code"], "user_code": data["user_code"], "verification_uri": data["verification_uri"],
-            "interval": int(data.get("interval") or 5), "expires_at": (_now() + timedelta(seconds=int(data.get("expires_in") or 900))).isoformat()}
+def _gmail_messages(mb: Mailbox, settings: dict, since: datetime, senders: tuple[str, ...], links: bool = False) -> list[dict]:
+    days = max(1, (_now() - since).days + 1)
+    who = " OR ".join(f"from:{s}" for s in senders)
+    subjects = ('subject:verify OR subject:activate OR subject:confirm' if links
+                else 'subject:"security code" OR subject:"verification code"')
+    # Spam too (includeSpamTrash), where a first code email from a new sender may land.
+    found = _get(mb, settings, f"{GMAIL}/messages", {"q": f"newer_than:{days}d ({who} OR {subjects})", "maxResults": 10,
+                                                     "includeSpamTrash": "true"}).get("messages", [])
+    out = []
+    for m in found:
+        raw = _get(mb, settings, f"{GMAIL}/messages/{m['id']}", {"format": "raw"}).get("raw")
+        if raw:
+            out.append(_parse_rfc822(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))))
+    return out
 
 
-def outlook_poll(client_id: str, token: dict) -> tuple[str, dict]:
-    """One look at a device-code sign-in: ('pending', token), ('connected', new token) or MailError."""
-    if datetime.fromisoformat(token["expires_at"]) < _now():
-        raise MailError("The sign-in code expired. Press Connect again.")
-    with _http() as http:
-        r = http.post(f"{AUTH}/token", data={"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                                             "client_id": client_id, "device_code": token["device_code"]})
-    data = r.json()
-    if r.status_code == 200:
-        return "connected", _token(data)
-    error = data.get("error", "")
-    if error in ("authorization_pending", "slow_down"):
-        return "pending", {**token, "interval": token.get("interval", 5) + (5 if error == "slow_down" else 0)}
-    if error == "authorization_declined":
-        raise MailError("The sign-in was declined.")
-    raise MailError("Microsoft sign-in failed: " + (data.get("error_description") or error).split("\r\n")[0])
-
-
-def _token(data: dict) -> dict:
-    return {"access_token": data["access_token"], "refresh_token": data.get("refresh_token", ""),
-            "expires_at": (_now() + timedelta(seconds=int(data.get("expires_in") or 3600) - 120)).isoformat()}
-
-
-def _outlook_access(mb: Mailbox, client_id: str) -> str:
-    """A working access token, renewed with the refresh token when needed (mb.token is updated; commit it)."""
-    tok = mb.token or {}
-    if tok.get("access_token") and tok.get("expires_at") and datetime.fromisoformat(tok["expires_at"]) > _now():
-        return tok["access_token"]
-    if not tok.get("refresh_token"):
-        raise MailError("Not signed in. Press Connect and sign in to the Outlook account.")
-    if not client_id:
-        raise MailError("The Microsoft app ID is missing in Settings.")
-    with _http() as http:
-        r = http.post(f"{AUTH}/token", data={"grant_type": "refresh_token", "client_id": client_id, "scope": SCOPES,
-                                             "refresh_token": tok["refresh_token"]})
-    data = r.json()
-    if r.status_code != 200:
-        raise MailError("The Outlook sign-in has ended. Press Connect to sign in again. ("
-                        + (data.get("error_description") or data.get("error", "")).split("\r\n")[0][:160] + ")")
-    new = _token(data)
-    new["refresh_token"] = new["refresh_token"] or tok["refresh_token"]
-    mb.token = new
-    return new["access_token"]
-
-
-def _graph(access: str, path: str, params: dict | None = None) -> dict:
-    with _http() as http:
-        r = http.get(f"{GRAPH}{path}", params=params, headers={"Authorization": f"Bearer {access}"})
-    if r.status_code != 200:
-        raise MailError(f"Outlook answered {r.status_code}: {r.text[:200]}")
-    return r.json()
-
-
-def _outlook_messages(mb: Mailbox, client_id: str, since: datetime) -> list[dict]:
-    access = _outlook_access(mb, client_id)
+def _outlook_messages(mb: Mailbox, settings: dict, since: datetime) -> list[dict]:
     stamp = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # Every folder (junk too), newest first.
-    data = _graph(access, "/me/messages", {"$filter": f"receivedDateTime ge {stamp}", "$orderby": "receivedDateTime desc",
-                                           "$top": "25", "$select": "subject,from,receivedDateTime,body"})
+    data = _get(mb, settings, f"{GRAPH}/me/messages", {"$filter": f"receivedDateTime ge {stamp}", "$orderby": "receivedDateTime desc",
+                                                       "$top": "25", "$select": "subject,from,receivedDateTime,body"})
     out = []
     for m in data.get("value", []):
         body = m.get("body") or {}
@@ -212,24 +369,9 @@ def _outlook_messages(mb: Mailbox, client_id: str, since: datetime) -> list[dict
     return out
 
 
-# ---- both -------------------------------------------------------------------------------
-def check(mb: Mailbox, settings: dict) -> str:
-    """Signs in and reads the account's address. Raises MailError. Renews the Outlook token on the way."""
-    if mb.provider == "gmail":
-        conn = _gmail_login(mb)
-        try:
-            conn.select("INBOX", readonly=True)
-        finally:
-            conn.logout()
-        return mb.address
-    access = _outlook_access(mb, settings.get("ms_client_id", ""))
-    me = _graph(access, "/me", {"$select": "mail,userPrincipalName"})
-    return me.get("mail") or me.get("userPrincipalName") or mb.address
-
-
 def messages(mb: Mailbox, settings: dict, since: datetime, senders: tuple[str, ...], links: bool = False) -> list[dict]:
     """Code-like messages (or, with `links`, account-verification messages) received after `since`, newest first."""
-    found = _gmail_messages(mb, since, senders, links) if mb.provider == "gmail" else _outlook_messages(mb, settings.get("ms_client_id", ""), since)
+    found = _gmail_messages(mb, settings, since, senders, links) if mb.provider == "gmail" else _outlook_messages(mb, settings, since)
     subject = LINK_SUBJECT if links else CODE_SUBJECT
     keep = [m for m in found if (not m["received_at"] or m["received_at"] >= since)
             and (any(s in m["from"] for s in senders) or subject.search(m["subject"]))]

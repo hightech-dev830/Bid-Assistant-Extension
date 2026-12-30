@@ -55,9 +55,9 @@ class Profile(Base):
 
 
 class Mailbox(Base):
-    """A profile's email account, read (never written) to pick up codes sites email during an application, e.g. the
-    Greenhouse security code. Gmail: IMAP with an app password. Outlook: Microsoft Graph, signed in once with a
-    device code; the refresh token is renewed by the backend."""
+    """A profile's Gmail or Outlook account, connected with OAuth and read (never written): codes and verification
+    links sites email during an application, recent mail and calendar events. The refresh token is renewed by the
+    backend."""
     __tablename__ = "mailboxes"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -65,9 +65,8 @@ class Mailbox(Base):
     provider: Mapped[str] = mapped_column(String(20))  # gmail | outlook
     address: Mapped[str] = mapped_column(String(320), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    # Gmail: the app password. Never returned by the API.
-    secret: Mapped[str] = mapped_column(Text, default="")
-    # Outlook: refresh_token, access_token, expires_at; while signing in: device_code, user_code, interval.
+    secret: Mapped[str] = mapped_column(Text, default="")  # unused since OAuth (was the Gmail app password)
+    # refresh_token, access_token, expires_at, scope. Never returned by the API.
     token: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending | connected | error
     last_error: Mapped[str] = mapped_column(Text, default="")

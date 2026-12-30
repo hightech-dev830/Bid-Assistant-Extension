@@ -31,9 +31,15 @@ DEFAULT_SETTINGS = {
     # "" provider = step 2's provider; "" model = that provider's light model (llm.LIGHT_MODELS).
     "autofill_provider": "",
     "autofill_model": "",
-    # Outlook mailboxes (profile email codes): the Application (client) ID of your own app registration in
-    # Microsoft Entra (personal Microsoft accounts allowed, public client flows on, Mail.Read permission).
+    # Profile mailboxes, connected with OAuth (services/mailbox.py). Google: an OAuth client ("Web application") in
+    # your Google Cloud project with the Gmail API and Google Calendar API on. Microsoft: an app registration in
+    # Microsoft Entra (any organization + personal accounts) with the redirect URI as "Mobile and desktop" (no
+    # secret) or "Web" (then the secret is needed). Both register oauth_redirect_uri ("" = the default).
+    "google_client_id": "",
+    "google_client_secret": "",
     "ms_client_id": "",
+    "ms_client_secret": "",
+    "oauth_redirect_uri": "",
     # Auto apply presses Submit itself once every required field is filled (and checks for the success message).
     "auto_submit": True,
     # The password Auto apply uses to create and sign in to accounts on job sites that need one (Workday), with
@@ -54,7 +60,8 @@ DEFAULT_SETTINGS = {
     "job_fetch_proxy_url": "",
     "job_fetch_proxy_mode": "all",
 }
-SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "deepseek_api_key", "proxy_password", "site_password")
+SECRET_KEYS = ("anthropic_api_key", "openai_api_key", "deepseek_api_key", "proxy_password", "site_password",
+               "google_client_secret", "ms_client_secret")
 
 
 def verify_password(password: str, hashed: str) -> bool:
